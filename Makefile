@@ -126,6 +126,7 @@ ifneq ($(CHECK_PKG_CFLAGS),)
   UNIT_CFLAGS+=$(CHECK_PKG_CFLAGS)
 endif
 UNIT_CFLAGS+=-Isrc/test/unit/mocks
+UNIT_CFLAGS+=-DWOLFCERT_WOLFIP
 
 CPPCHECK=cppcheck
 CPPCHECK_FLAGS=--enable=warning,performance,portability,missingInclude \
@@ -1166,7 +1167,9 @@ UNIT_TEST_SRCS:=src/test/unit/unit.c \
 	src/test/unit/unit_tests_ipv6_nd.c \
 	src/test/unit/unit_tests_ipv6_ptp.c \
 	src/test/unit/unit_tests_ipv6_sockets.c \
-	src/test/unit/unit_tests_ipv6_pending.c
+	src/test/unit/unit_tests_ipv6_pending.c \
+	src/test/unit/unit_tests_wolfcert.c \
+	src/port/wolfcert_io.c
 
 unit: build/test/unit
 
