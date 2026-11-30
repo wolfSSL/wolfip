@@ -6047,6 +6047,162 @@ START_TEST(test_iphdr_set_checksum_idempotent_with_stale_csum) {
 }
 END_TEST
 
+/* Independent RFC 1071 checksum: 16-bit big-endian words summed one byte
+ * pair at a time, an odd last byte padded with zero. Returns the checksum
+ * as the 16-bit value of the field in network byte order. */
+static uint16_t csum_ref_rfc1071(const uint8_t *p, uint32_t len)
+{
+    uint32_t sum = 0;
+    uint32_t i;
+
+    for (i = 0; i + 1U < len; i += 2U)
+        sum += ((uint32_t)p[i] << 8) | p[i + 1U];
+    if ((len & 1U) != 0U)
+        sum += (uint32_t)p[len - 1U] << 8;
+    while ((sum >> 16) != 0U)
+        sum = (sum & 0xFFFFU) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+
+#define CSUM_REF_MAX_LEN    1600U
+
+static void csum_ref_fill(uint8_t *buf, uint32_t len, uint32_t seed)
+{
+    uint32_t i;
+
+    for (i = 0; i < len; i++) {
+        seed = seed * 1103515245U + 12345U;
+        buf[i] = (uint8_t)(seed >> 16);
+    }
+}
+
+/* csum_add() sums host-order 32-bit words; check it against the byte-wise
+ * reference for every length up to a full frame at every alignment, with
+ * random data and with all-ones data (the most carries). */
+START_TEST(test_csum_add_matches_rfc1071_reference)
+{
+    static uint8_t buf[CSUM_REF_MAX_LEN + 4U];
+    uint32_t pattern;
+    uint32_t off;
+    uint32_t len;
+    uint16_t got;
+    uint16_t want;
+
+    for (pattern = 0; pattern < 2U; pattern++) {
+        if (pattern == 0U)
+            csum_ref_fill(buf, sizeof(buf), 0x1234U);
+        else
+            memset(buf, 0xFF, sizeof(buf));
+        for (off = 0; off < 4U; off++) {
+            for (len = 0; len <= CSUM_REF_MAX_LEN; len++) {
+                got = csum_fold(csum_add(0, buf + off, len));
+                want = csum_ref_rfc1071(buf + off, len);
+                ck_assert_msg(got == want,
+                    "pattern %u off %u len %u: 0x%04x, want 0x%04x",
+                    (unsigned)pattern, (unsigned)off, (unsigned)len,
+                    (unsigned)got, (unsigned)want);
+            }
+        }
+    }
+}
+END_TEST
+
+/* A sum built from two csum_add() calls, the first of even length (as
+ * transport_checksum() adds the pseudo header and then the segment), equals
+ * the checksum of the whole buffer. */
+START_TEST(test_csum_add_split_matches_rfc1071_reference)
+{
+    static uint8_t buf[CSUM_REF_MAX_LEN + 4U];
+    static const uint32_t lens[] = { 1U, 2U, 3U, 12U, 13U, 33U, 64U, 65U,
+                                     577U, 1499U, 1500U, CSUM_REF_MAX_LEN };
+    uint32_t off;
+    uint32_t i;
+    uint32_t k;
+    uint16_t got;
+    uint16_t want;
+
+    csum_ref_fill(buf, sizeof(buf), 0xBEEFU);
+    for (off = 0; off < 4U; off++) {
+        for (i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
+            want = csum_ref_rfc1071(buf + off, lens[i]);
+            for (k = 0; k <= lens[i]; k += 2U) {
+                got = csum_fold(csum_add(csum_add(0, buf + off, k),
+                                         buf + off + k, lens[i] - k));
+                ck_assert_msg(got == want,
+                    "off %u len %u split %u: 0x%04x, want 0x%04x",
+                    (unsigned)off, (unsigned)lens[i], (unsigned)k,
+                    (unsigned)got, (unsigned)want);
+            }
+        }
+    }
+}
+END_TEST
+
+/* Known IPv4 header: 45 00 00 73 00 00 40 00 40 11 .. .. c0 a8 00 01
+ * c0 a8 00 c7 has the checksum b8 61. */
+START_TEST(test_iphdr_set_checksum_known_vector)
+{
+    static const uint8_t hdr[IP_HEADER_LEN] = {
+        0x45, 0x00, 0x00, 0x73, 0x00, 0x00, 0x40, 0x00, 0x40, 0x11,
+        0xAB, 0xCD, 0xC0, 0xA8, 0x00, 0x01, 0xC0, 0xA8, 0x00, 0xC7
+    };
+    struct wolfIP_ip_packet ip;
+    const uint8_t *csum;
+
+    memset(&ip, 0, sizeof(ip));
+    memcpy(&ip.ver_ihl, hdr, sizeof(hdr));
+    iphdr_set_checksum(&ip);
+    csum = (const uint8_t *)&ip.csum;
+    ck_assert_uint_eq(csum[0], 0xB8);
+    ck_assert_uint_eq(csum[1], 0x61);
+    ck_assert_int_eq(iphdr_verify_checksum(&ip), 0);
+}
+END_TEST
+
+/* UDP datagrams with odd and even payload lengths: transport_checksum()
+ * over the pseudo header and the datagram matches the reference over the
+ * same bytes laid out in order, and verifies once stored. */
+START_TEST(test_transport_checksum_matches_rfc1071_reference)
+{
+    static const uint32_t payload_lens[] = { 0U, 1U, 2U, 3U, 7U, 100U,
+                                             1471U, 1472U };
+    uint8_t dgram[UDP_HEADER_LEN + 1472U];
+    uint8_t whole[12U + sizeof(dgram)];
+    union transport_pseudo_header ph;
+    uint32_t i;
+    uint32_t len;
+    uint16_t got;
+    uint16_t want;
+
+    for (i = 0; i < sizeof(payload_lens) / sizeof(payload_lens[0]); i++) {
+        len = UDP_HEADER_LEN + payload_lens[i];
+        csum_ref_fill(dgram, sizeof(dgram), 0x5A5AU + i);
+        dgram[4] = (uint8_t)(len >> 8);     /* UDP length */
+        dgram[5] = (uint8_t)len;
+        dgram[6] = 0;                       /* checksum field */
+        dgram[7] = 0;
+
+        memset(&ph, 0, sizeof(ph));
+        ph.ph.src = ee32(0xC0A80101U);
+        ph.ph.dst = ee32(0xC0A80102U);
+        ph.ph.proto = WI_IPPROTO_UDP;
+        ph.ph.len = ee16((uint16_t)len);
+
+        memcpy(whole, ph.buf, sizeof(ph.buf));
+        memcpy(whole + sizeof(ph.buf), dgram, len);
+        want = csum_ref_rfc1071(whole, (uint32_t)sizeof(ph.buf) + len);
+        got = transport_checksum(&ph, dgram);
+        ck_assert_msg(got == want, "payload %u: 0x%04x, want 0x%04x",
+                      (unsigned)payload_lens[i], (unsigned)got,
+                      (unsigned)want);
+
+        dgram[6] = (uint8_t)(got >> 8);
+        dgram[7] = (uint8_t)got;
+        ck_assert_int_eq(transport_verify_checksum(&ph, dgram), 0);
+    }
+}
+END_TEST
+
 // Test for `eth_output_add_header` to add Ethernet headers
 START_TEST(test_eth_output_add_header) {
     struct wolfIP_eth_frame eth_frame;

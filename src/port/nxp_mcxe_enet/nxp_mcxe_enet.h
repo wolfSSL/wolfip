@@ -1,7 +1,8 @@
 /* nxp_mcxe_enet.h
  *
- * NXP MCX E247 ethernet driver for wolfIP on the ENET MAC and the LAN8741 PHY
- * Defaults target the FRDM-MCXE247 board (RMII, PHY at MDIO 0, reset on PTC3).
+ * NXP MCX E247 ethernet driver for wolfIP on the ENET MAC and an RMII PHY.
+ * Board parameters (pins, PHY reset, PHY address) are in
+ * nxp_mcxe_enet_board.h; defaults target the FRDM-MCXE247.
  *
  * Copyright (C) 2026 wolfSSL Inc.
  *
@@ -26,11 +27,7 @@
 
 #include <stdint.h>
 #include "wolfip.h"
-
-/* MDIO address of the PHY. */
-#ifndef NXP_MCXE_ENET_PHY_ADDR
-#define NXP_MCXE_ENET_PHY_ADDR  0U
-#endif
+#include "nxp_mcxe_enet_board.h"
 
 /* Address used when nxp_mcxe_enet_init() is passed mac=NULL. Locally
  * administered: override it when more than one board shares a network. */
@@ -39,10 +36,10 @@
 #endif
 
 /* 1: interrupt driven. The receive interrupt marks frames waiting, so
- * poll() returns at once when there are none, and send() sleeps in wfi
- * until the transmit interrupt when the transmit ring is full. The application must route ENET
- * interrupts 73 (transmit), 74 (receive) and 75 (error) to
- * nxp_mcxe_enet_irq_handler(). 0: polled, no interrupts. */
+ * poll() returns at once when there are none. The application must route
+ * ENET interrupts 74 (receive) and 75 (error) to nxp_mcxe_enet_irq_handler().
+ * There is no transmit interrupt: when the transmit ring is full, send()
+ * polls until the oldest frame has gone out. 0: polled, no interrupts. */
 #ifndef NXP_MCXE_ENET_IRQ
 #define NXP_MCXE_ENET_IRQ       0
 #endif
@@ -54,7 +51,10 @@
 
 /* 1: copy frames between the descriptor rings and the wolfIP buffers with
  * an eDMA channel instead of memcpy. The CPU waits for each copy, because
- * wolfIP needs the data when poll() or send() returns. */
+ * wolfIP needs the data when poll() or send() returns. A copy that fails is
+ * done again with memcpy. If a timed-out copy cannot be stopped, the driver
+ * keeps both buffers and stops: poll() and send() return -1 until
+ * nxp_mcxe_enet_init() restarts it. */
 #ifndef NXP_MCXE_ENET_EDMA
 #define NXP_MCXE_ENET_EDMA      1
 #endif
@@ -76,17 +76,26 @@
 #define NXP_MCXE_ENET_STATS     0
 #endif
 
-/* System oscillator frequency, used to work out the core clock when it
- * runs from SOSC or the SPLL. */
-#ifndef NXP_MCXE_ENET_SOSC_HZ
-#define NXP_MCXE_ENET_SOSC_HZ   8000000U
+/* 1: program a system MPU region descriptor that lets the ENET bus master
+ * read and write the driver's descriptor rings and frame buffers, and
+ * nothing else. The MPU stays enabled. 0: the application sets up the
+ * system MPU so the ENET can reach them. */
+#ifndef NXP_MCXE_ENET_SYSMPU
+#define NXP_MCXE_ENET_SYSMPU    1
+#endif
+
+/* System MPU region descriptor used for the ENET (1-15); reserved for this
+ * driver. */
+#ifndef NXP_MCXE_ENET_SYSMPU_RGD
+#define NXP_MCXE_ENET_SYSMPU_RGD    1U
 #endif
 
 /* Reset the PHY, wait up to 5 s for link, start the MAC, and populate ll
  * with the MAC address, interface name and poll/send callbacks. May be
  * called again to restart the interface. Returns 0 when the MAC is running,
- * -2 when the PHY does not respond, -3 without link and -4 when the MAC
- * does not come out of reset. */
+ * -2 when no PHY responds, -3 without link, -4 when the MAC does not come
+ * out of reset, and -5 when an eDMA copy could not be stopped (see
+ * NXP_MCXE_ENET_EDMA). */
 int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
 /* MDIO address of the PHY, or -1 before the PHY was found. */
@@ -124,7 +133,7 @@ void nxp_mcxe_enet_stats_reset(void);
 #endif
 
 #if NXP_MCXE_ENET_IRQ
-/* Interrupt handler for ENET IRQs 73, 74 and 75. */
+/* Interrupt handler for ENET IRQs 74 (receive) and 75 (error). */
 void nxp_mcxe_enet_irq_handler(void);
 #endif
 

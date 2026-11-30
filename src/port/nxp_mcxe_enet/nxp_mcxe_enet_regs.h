@@ -119,31 +119,35 @@
 #define SIM_PLATCGC_CGCDMA      (1UL << 2)
 
 #define PCC_BASE                0x40065000UL
-#define PCC_PORTB               MCXE_REG32(PCC_BASE + 0x128UL)
-#define PCC_PORTC               MCXE_REG32(PCC_BASE + 0x12CUL)
-#define PCC_PORTD               MCXE_REG32(PCC_BASE + 0x130UL)
-#define PCC_PORTE               MCXE_REG32(PCC_BASE + 0x134UL)
+#define PCC_PORT(n)             MCXE_REG32(PCC_BASE + 0x124UL + 4UL * (n))
 #define PCC_ENET                MCXE_REG32(PCC_BASE + 0x1E4UL)
 #define PCC_CGC                 (1UL << 30)
 
-/* System MPU */
-#define SYSMPU_CESR             MCXE_REG32(0x4000D000UL)
-#define SYSMPU_CESR_VLD         (1UL << 0)
+/* System MPU region descriptors. Bus masters: 0 core, 1 debugger, 2 eDMA,
+ * 3 ENET. */
+#define SYSMPU_BASE             0x4000D000UL
+#define SYSMPU_RGD_NUM          16U
+#define SYSMPU_RGD_WORD(n, w)   MCXE_REG32(SYSMPU_BASE + 0x400UL + \
+                                    0x10UL * (uint32_t)(n) + 4UL * (w))
+/* Word 2: user mode r/w/x bits and supervisor mode setting of masters 0-3.
+ * A supervisor setting of 3 means "same as user mode". */
+#define SYSMPU_UM_R             4UL
+#define SYSMPU_UM_W             2UL
+#define SYSMPU_SM_AS_UM         3UL
+#define SYSMPU_UM(m, x)         ((uint32_t)(x) << (6U * (m)))
+#define SYSMPU_SM(m, x)         ((uint32_t)(x) << (6U * (m) + 3U))
+#define SYSMPU_WORD3_VLD        (1UL << 0)
 
 /* PORT pin control and GPIO */
-#define PORTB_BASE              0x4004A000UL
-#define PORTC_BASE              0x4004B000UL
-#define PORTD_BASE              0x4004C000UL
-#define PORTE_BASE              0x4004D000UL
-#define PORT_PCR(base, pin)     MCXE_REG32((base) + 4UL * (uint32_t)(pin))
+#define PORT_BASE(n)            (0x40049000UL + 0x1000UL * (n))
+#define PORT_PCR(n, pin)        MCXE_REG32(PORT_BASE(n) + 4UL * (uint32_t)(pin))
 #define PORT_PCR_MUX(x)         (((uint32_t)(x) & 0x7UL) << 8)
 #define PORT_PCR_DSE            (1UL << 6)
 
-#define GPIOB_BASE              0x400FF040UL
-#define GPIOC_BASE              0x400FF080UL
-#define GPIO_PSOR(base)         MCXE_REG32((base) + 0x04UL)
-#define GPIO_PCOR(base)         MCXE_REG32((base) + 0x08UL)
-#define GPIO_PDDR(base)         MCXE_REG32((base) + 0x14UL)
+#define GPIO_BASE(n)            (0x400FF000UL + 0x40UL * (n))
+#define GPIO_PSOR(n)            MCXE_REG32(GPIO_BASE(n) + 0x04UL)
+#define GPIO_PCOR(n)            MCXE_REG32(GPIO_BASE(n) + 0x08UL)
+#define GPIO_PDDR(n)            MCXE_REG32(GPIO_BASE(n) + 0x14UL)
 
 /* SCG: core clock source and dividers */
 #define SCG_CSR                 MCXE_REG32(0x40064010UL)

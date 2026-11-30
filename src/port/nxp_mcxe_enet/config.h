@@ -28,9 +28,10 @@
 #endif
 
 #define ETHERNET
-/* Largest frame the driver sends (ENET_MAX_FRAME_LEN, FCS not included), so
- * wolfIP rejects a longer one before it queues it */
-#define LINK_MTU                1518
+/* Largest frame the driver sends (ENET_MAX_TX_LEN: 1518 bytes on the wire
+ * once the MAC appends the FCS), so wolfIP rejects a longer one before it
+ * queues it */
+#define LINK_MTU                1514
 
 #define MAX_TCPSOCKETS          2
 #define MAX_UDPSOCKETS          2
