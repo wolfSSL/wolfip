@@ -104,12 +104,6 @@ static int g_phy_addr = -1;
 static volatile uint32_t g_rx_pending;
 #endif
 static volatile uint32_t g_bus_errors;
-#if NXP_MCXE_ENET_EDMA
-/* A timed-out copy could not be stopped. The channel may still be reading or
- * writing the buffers of that copy, so poll() and send() stop until
- * nxp_mcxe_enet_init() sees the channel idle. */
-static int g_edma_dead;
-#endif
 #if NXP_MCXE_ENET_STATS
 static struct nxp_mcxe_enet_stats g_stats;
 #endif
@@ -238,21 +232,21 @@ static uint16_t edma_size(uintptr_t addr, uint32_t *bytes)
  * channel that has not started yet is kept from starting by clearing START.
  * A running one is cancelled with CR.CX, which retires it after its current
  * read and write; only one channel runs at a time, so with ACTIVE set that is
- * this one. Returns 0 once the channel is idle, or -1 if it is still busy
- * after EDMA_TIMEOUT_US. */
-static int edma_stop(uint32_t ch)
+ * this one.
+ *
+ * This waits for as long as the channel takes to stop. The receive copy
+ * writes into the caller's buffer, which wolfIP keeps on the stack, so
+ * returning while the channel may still write it would corrupt memory that
+ * no later check can protect. A channel that ignores the cancel is a
+ * hardware fault: the driver stops here, for the watchdog to catch. */
+static void edma_stop(uint32_t ch)
 {
-    uint32_t start = DWT_CYCCNT;
-    uint32_t ticks = us_to_cycles(EDMA_TIMEOUT_US);
     uint16_t csr;
-    int ret = -1;
 
-    while ((DWT_CYCCNT - start) < ticks) {
+    for (;;) {
         csr = DMA_TCD_CSR(ch);
-        if ((csr & (DMA_CSR_START | DMA_CSR_ACTIVE)) == 0U) {
-            ret = 0;
+        if ((csr & (DMA_CSR_START | DMA_CSR_ACTIVE)) == 0U)
             break;
-        }
         if ((csr & DMA_CSR_ACTIVE) != 0U) {
             if ((DMA_CR & DMA_CR_CX) == 0U)
                 DMA_CR |= DMA_CR_CX;
@@ -261,15 +255,13 @@ static int edma_stop(uint32_t ch)
             DMA_TCD_CSR(ch) = 0U;
         }
     }
-    return ret;
 }
 
 /* Copy with the eDMA channel and wait for it. Each side uses the widest
  * access its alignment allows. Copies the bytes past the last whole word with
- * the CPU. Returns 0; -1 on a transfer error or timeout, with the channel
+ * the CPU. Returns 0, or -1 on a transfer error or timeout, with the channel
  * stopped (nothing is known about the destination, which may be copied
- * again); or -2 when a timed-out channel could not be stopped and may still
- * be using both buffers. */
+ * again). */
 static int edma_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
     const uint32_t ch = NXP_MCXE_ENET_EDMA_CH;
@@ -307,17 +299,13 @@ static int edma_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
                 break;
             }
         }
-        if (ret != 0 && edma_stop(ch) != 0) {
-            g_edma_dead = 1;
-            ret = -2;
+        if (ret != 0)
+            edma_stop(ch);
+        if ((DMA_ERR & (1UL << ch)) != 0U) {
+            DMA_CERR = (uint8_t)ch;
+            ret = -1;
         }
-        if (ret != -2) {
-            if ((DMA_ERR & (1UL << ch)) != 0U) {
-                DMA_CERR = (uint8_t)ch;
-                ret = -1;
-            }
-            DMA_CDNE = (uint8_t)ch;
-        }
+        DMA_CDNE = (uint8_t)ch;
         __asm__ volatile ("dmb" ::: "memory");
     }
     if (ret == 0 && body < len)
@@ -326,10 +314,10 @@ static int edma_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 }
 #endif
 
-/* Copy a frame between a ring buffer and a wolfIP buffer. Returns 0, or -1
- * when an eDMA copy could not be stopped: the caller must then keep both
- * buffers, since the channel may still be using them. */
-static int frame_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
+/* Copy a frame between a ring buffer and a wolfIP buffer: with the eDMA
+ * when enabled and the frame is long enough, else (or when the eDMA copy
+ * fails) with memcpy. */
+static void frame_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
     int ret = 1;
 #if NXP_MCXE_ENET_STATS
@@ -337,22 +325,14 @@ static int frame_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 #endif
 
 #if NXP_MCXE_ENET_EDMA
-    if (len >= NXP_MCXE_ENET_EDMA_MIN) {
+    if (len >= NXP_MCXE_ENET_EDMA_MIN)
         ret = edma_copy(dst, src, len);
-        if (ret == -2)
-            ret = -1;
-        else if (ret != 0)
-            ret = 1;
-    }
 #endif
-    if (ret == 1) {
+    if (ret != 0)
         memcpy(dst, src, len);
-        ret = 0;
-    }
 #if NXP_MCXE_ENET_STATS
     g_stats.copy_cycles += DWT_CYCCNT - start;
 #endif
-    return ret;
 }
 
 struct enet_pin {
@@ -560,10 +540,6 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     int ret = 0;
     (void)dev;
 
-#if NXP_MCXE_ENET_EDMA
-    if (g_edma_dead)
-        return -1;
-#endif
 #if NXP_MCXE_ENET_IRQ
     if (g_rx_pending == 0U)
         return 0;
@@ -600,9 +576,8 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
         if ((control & ENET_RXBD_LAST) != 0U &&
                 (control & ENET_RXBD_ERRORS) == 0U &&
                 flen > 0U && flen <= len && frame != NULL) {
-            if (frame_copy((uint8_t *)frame,
-                           (const uint8_t *)(uintptr_t)bd->buffer, flen) != 0)
-                return -1;  /* keep the descriptor: the eDMA may read it */
+            frame_copy((uint8_t *)frame,
+                       (const uint8_t *)(uintptr_t)bd->buffer, flen);
             ret = (int)flen;
         }
         rx_release(control);
@@ -635,10 +610,6 @@ static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 
     if (frame == NULL || len == 0U || len > ENET_MAX_TX_LEN)
         return -1;
-#if NXP_MCXE_ENET_EDMA
-    if (g_edma_dead)
-        return -1;
-#endif
     /* Ring full: wait for the oldest frame rather than fail, since wolfIP
      * does not retry a dropped ACK */
     if ((bd->control & ENET_TXBD_READY) != 0U) {
@@ -658,8 +629,7 @@ static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 
     /* wolfIP reuses its buffer when send() returns, so the frame is copied
      * into the ring and sent in the background */
-    if (frame_copy(g_dma.tx_buf[idx], data, len) != 0)
-        return -1;  /* not handed to the MAC: the eDMA may still write it */
+    frame_copy(g_dma.tx_buf[idx], data, len);
     if (len < ENET_MIN_FRAME_LEN) {
         memset(g_dma.tx_buf[idx] + len, 0, ENET_MIN_FRAME_LEN - len);
         tx_len = ENET_MIN_FRAME_LEN;
@@ -752,13 +722,6 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
 
 #if NXP_MCXE_ENET_EDMA
     SIM_PLATCGC |= SIM_PLATCGC_CGCDMA;
-    if (g_edma_dead) {
-        if (edma_stop(NXP_MCXE_ENET_EDMA_CH) != 0)
-            return -5;
-        DMA_CERR = (uint8_t)NXP_MCXE_ENET_EDMA_CH;
-        DMA_CDNE = (uint8_t)NXP_MCXE_ENET_EDMA_CH;
-        g_edma_dead = 0;
-    }
 #endif
 #if NXP_MCXE_ENET_SYSMPU
     enet_mpu_init();

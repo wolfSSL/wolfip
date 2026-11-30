@@ -52,9 +52,9 @@
 /* 1: copy frames between the descriptor rings and the wolfIP buffers with
  * an eDMA channel instead of memcpy. The CPU waits for each copy, because
  * wolfIP needs the data when poll() or send() returns. A copy that fails is
- * done again with memcpy. If a timed-out copy cannot be stopped, the driver
- * keeps both buffers and stops: poll() and send() return -1 until
- * nxp_mcxe_enet_init() restarts it. */
+ * done again with memcpy. A timed-out copy is cancelled, and the driver
+ * waits for the channel to stop before it hands either buffer back: a
+ * channel that never stops (a hardware fault) hangs the driver. */
 #ifndef NXP_MCXE_ENET_EDMA
 #define NXP_MCXE_ENET_EDMA      1
 #endif
@@ -93,9 +93,8 @@
 /* Reset the PHY, wait up to 5 s for link, start the MAC, and populate ll
  * with the MAC address, interface name and poll/send callbacks. May be
  * called again to restart the interface. Returns 0 when the MAC is running,
- * -2 when no PHY responds, -3 without link, -4 when the MAC does not come
- * out of reset, and -5 when an eDMA copy could not be stopped (see
- * NXP_MCXE_ENET_EDMA). */
+ * -2 when no PHY responds, -3 without link, and -4 when the MAC does not
+ * come out of reset. */
 int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
 /* MDIO address of the PHY, or -1 before the PHY was found. */
