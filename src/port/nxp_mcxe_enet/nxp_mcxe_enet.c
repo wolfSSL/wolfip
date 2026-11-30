@@ -41,7 +41,6 @@
 #include "wolfip.h"
 #include "nxp_mcxe_enet.h"
 #include "nxp_mcxe_enet_regs.h"
-#include "../common/nxp_phy.h"
 
 #define ENET_RX_BD_NUM          8U
 #define ENET_TX_BD_NUM          4U
@@ -213,6 +212,7 @@ static int phy_write(uint32_t phy, uint32_t reg, uint16_t value)
 #define NXP_MDIO_READ           phy_read
 #define NXP_MDIO_WRITE          phy_write
 #define MDIO_TIMEOUT            90000U
+#include "../common/nxp_phy.h"
 
 #define PHY_ANLPAR              0x05U
 #define ANAR_100FD              0x0100U
