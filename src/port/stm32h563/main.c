@@ -103,13 +103,20 @@ static void delay(uint32_t count);
 #define SCB_BFAR   (*(volatile uint32_t *)0xE000ED38UL)
 #define SCB_MMFAR  (*(volatile uint32_t *)0xE000ED34UL)
 
-#define FAULT_USART3_ISR (*(volatile uint32_t *)(0x40004800u + 0x1Cu))
-#define FAULT_USART3_TDR (*(volatile uint32_t *)(0x40004800u + 0x28u))
+/* Debug console: ST-Link VCP. USART1 on the STM32H573I-DK, USART3 on the
+ * NUCLEO-H563ZI. */
+#ifdef BOARD_STM32H573I_DK
+#define DBG_UART_BASE 0x40013800u
+#else
+#define DBG_UART_BASE 0x40004800u
+#endif
+#define FAULT_UART_ISR (*(volatile uint32_t *)(DBG_UART_BASE + 0x1Cu))
+#define FAULT_UART_TDR (*(volatile uint32_t *)(DBG_UART_BASE + 0x28u))
 
 static void fault_uart_putc(char c)
 {
-    while ((FAULT_USART3_ISR & (1u << 7)) == 0) { }
-    FAULT_USART3_TDR = (uint32_t)c;
+    while ((FAULT_UART_ISR & (1u << 7)) == 0) { }
+    FAULT_UART_TDR = (uint32_t)c;
 }
 static void fault_uart_puts(const char *s)
 {
@@ -275,15 +282,15 @@ static int https_status_handler(struct httpd *httpd, struct http_client *hc,
 #define SBS_PMCR        (*(volatile uint32_t *)(SBS_BASE + 0x100u))
 #define SBS_PMCR_ETH_SEL_RMII (4u << 21)
 
-/* USART3 for debug output (ST-Link VCP on NUCLEO-H563ZI) */
+/* Debug UART (ST-Link VCP): see DBG_UART_BASE */
 #define GPIOD_BASE 0x42020C00u
 #define GPIOF_BASE 0x42021400u
 #define RCC_APB1ENR (*(volatile uint32_t *)(RCC_BASE + 0x9Cu))
-#define USART3_BASE 0x40004800u
-#define USART3_CR1 (*(volatile uint32_t *)(USART3_BASE + 0x00u))
-#define USART3_BRR (*(volatile uint32_t *)(USART3_BASE + 0x0Cu))
-#define USART3_ISR (*(volatile uint32_t *)(USART3_BASE + 0x1Cu))
-#define USART3_TDR (*(volatile uint32_t *)(USART3_BASE + 0x28u))
+#define RCC_APB2ENR (*(volatile uint32_t *)(RCC_BASE + 0xA4u))
+#define DBG_UART_CR1 (*(volatile uint32_t *)(DBG_UART_BASE + 0x00u))
+#define DBG_UART_BRR (*(volatile uint32_t *)(DBG_UART_BASE + 0x0Cu))
+#define DBG_UART_ISR (*(volatile uint32_t *)(DBG_UART_BASE + 0x1Cu))
+#define DBG_UART_TDR (*(volatile uint32_t *)(DBG_UART_BASE + 0x28u))
 
 /* LED2 on PF4 */
 #define GPIO_ODR(base)     (*(volatile uint32_t *)((base) + 0x14u))
@@ -466,17 +473,38 @@ static void led_toggle(void)
 }
 #endif
 
-/* USART3 additional registers */
-#define USART3_CR2 (*(volatile uint32_t *)(USART3_BASE + 0x04u))
-#define USART3_CR3 (*(volatile uint32_t *)(USART3_BASE + 0x08u))
-#define USART3_PRESC (*(volatile uint32_t *)(USART3_BASE + 0x2Cu))
+/* Debug UART additional registers */
+#define DBG_UART_CR2 (*(volatile uint32_t *)(DBG_UART_BASE + 0x04u))
+#define DBG_UART_CR3 (*(volatile uint32_t *)(DBG_UART_BASE + 0x08u))
+#define DBG_UART_PRESC (*(volatile uint32_t *)(DBG_UART_BASE + 0x2Cu))
 
 #ifndef ENABLE_WOLFHAL
-/* Initialize USART3 for debug output (115200 baud @ 64MHz HSI) */
+/* Initialize the debug UART (115200 baud @ 64MHz HSI) */
 static void uart_init(void)
 {
     uint32_t moder, afr;
 
+#ifdef BOARD_STM32H573I_DK
+    /* Enable GPIOA clock */
+    RCC_AHB2ENR |= (1u << 0);
+    /* Enable USART1 clock (APB2ENR bit 14) */
+    RCC_APB2ENR |= (1u << 14);
+
+    delay(100);
+
+    /* Configure PA9 (TX) as AF7, push-pull, high speed */
+    moder = GPIO_MODER(GPIOA_BASE);
+    moder &= ~(3u << 18);  /* Clear PA9 mode */
+    moder |= (2u << 18);   /* Alternate function */
+    GPIO_MODER(GPIOA_BASE) = moder;
+
+    GPIO_OSPEEDR(GPIOA_BASE) |= (3u << 18);  /* High speed for PA9 */
+
+    afr = GPIO_AFRH(GPIOA_BASE);
+    afr &= ~(0xFu << 4);   /* PA9 is AFRH bit 4-7 */
+    afr |= (7u << 4);      /* AF7 = USART1 */
+    GPIO_AFRH(GPIOA_BASE) = afr;
+#else
     /* Enable GPIOD clock */
     RCC_AHB2ENR |= (1u << 3);
     /* Enable USART3 clock (APB1LENR bit 18) */
@@ -496,20 +524,21 @@ static void uart_init(void)
     afr &= ~(0xFu << 0);   /* PD8 is AFRH bit 0-3 */
     afr |= (7u << 0);      /* AF7 = USART3 */
     GPIO_AFRH(GPIOD_BASE) = afr;
+#endif
 
     /* Disable USART before configuration */
-    USART3_CR1 = 0;
+    DBG_UART_CR1 = 0;
 
-    /* Configure USART3: 115200 baud, assuming PCLK1 = 32MHz */
-    USART3_CR2 = 0;  /* 1 stop bit */
-    USART3_CR3 = 0;  /* No flow control, disable FIFO */
-    USART3_PRESC = 0;  /* No prescaler */
-    USART3_BRR = 32000000u / 115200u;  /* 278 */
+    /* 115200 baud, assuming PCLK1 = PCLK2 = 32MHz */
+    DBG_UART_CR2 = 0;  /* 1 stop bit */
+    DBG_UART_CR3 = 0;  /* No flow control, disable FIFO */
+    DBG_UART_PRESC = 0;  /* No prescaler */
+    DBG_UART_BRR = 32000000u / 115200u;  /* 277 */
 
     /* Enable transmitter, then enable USART */
-    USART3_CR1 = (1u << 3);  /* TE */
+    DBG_UART_CR1 = (1u << 3);  /* TE */
     delay(10);
-    USART3_CR1 |= (1u << 0);  /* UE */
+    DBG_UART_CR1 |= (1u << 0);  /* UE */
     delay(100);
 }
 #endif /* !ENABLE_WOLFHAL */
@@ -519,8 +548,8 @@ static void uart_putc(char c)
 #ifdef ENABLE_WOLFHAL
     (void)whal_Uart_Send(&g_whalUart, &c, 1);
 #else
-    while ((USART3_ISR & (1u << 7)) == 0) { }  /* Wait for TXE */
-    USART3_TDR = (uint32_t)c;
+    while ((DBG_UART_ISR & (1u << 7)) == 0) { }  /* Wait for TXE */
+    DBG_UART_TDR = (uint32_t)c;
 #endif
 }
 
@@ -707,7 +736,7 @@ static void gpio_eth_pin(uint32_t base, uint32_t pin)
     }
 }
 
-/* Initialize GPIO pins for RMII Ethernet (NUCLEO-H563ZI pinout) */
+/* Initialize GPIO pins for RMII Ethernet */
 static void eth_gpio_init(void)
 {
     /* SBS->PMCR is at SBS_BASE + 0x100 = 0x44000400 + 0x100 = 0x44000500 */
@@ -730,14 +759,14 @@ static void eth_gpio_init(void)
     *sbs_pmcr = val;
     for (volatile int i = 0; i < 1000; i++) { }
 
-    /* Configure RMII pins for NUCLEO-H563ZI (from ST HAL):
+    /* Configure RMII pins (NUCLEO-H563ZI, from ST HAL):
      * PA1  - ETH_REF_CLK (AF11)
      * PA2  - ETH_MDIO (AF11)
      * PA7  - ETH_CRS_DV (AF11)
      * PC1  - ETH_MDC (AF11)
      * PC4  - ETH_RXD0 (AF11)
      * PC5  - ETH_RXD1 (AF11)
-     * PB15 - ETH_TXD1 (AF11)
+     * PB15 - ETH_TXD1 (AF11), PG12 on the STM32H573I-DK
      * PG11 - ETH_TX_EN (AF11)
      * PG13 - ETH_TXD0 (AF11)
      */
@@ -747,7 +776,11 @@ static void eth_gpio_init(void)
     gpio_eth_pin(GPIOC_BASE, 1);   /* MDC */
     gpio_eth_pin(GPIOC_BASE, 4);   /* RXD0 */
     gpio_eth_pin(GPIOC_BASE, 5);   /* RXD1 */
+#ifdef BOARD_STM32H573I_DK
+    gpio_eth_pin(GPIOG_BASE, 12);  /* TXD1 */
+#else
     gpio_eth_pin(GPIOB_BASE, 15);  /* TXD1 */
+#endif
     gpio_eth_pin(GPIOG_BASE, 11);  /* TX_EN */
     gpio_eth_pin(GPIOG_BASE, 13);  /* TXD0 */
 }
