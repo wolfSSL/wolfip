@@ -11,6 +11,10 @@ on:
       - 'tools/wolfsta/**'
       - 'src/macsec/**'
       - 'tools/macsec/**'
+      - 'src/wolfip.c'
+      - 'wolfip.h'
+      - 'src/port/posix/tap_linux.c'
+      - 'src/test/test_macsec_link.c'
       - 'Makefile'
       - '.github/workflows/supplicant.yml'
   pull_request:
@@ -21,6 +25,10 @@ on:
       - 'tools/wolfsta/**'
       - 'src/macsec/**'
       - 'tools/macsec/**'
+      - 'src/wolfip.c'
+      - 'wolfip.h'
+      - 'src/port/posix/tap_linux.c'
+      - 'src/test/test_macsec_link.c'
       - 'Makefile'
       - '.github/workflows/supplicant.yml'
 
@@ -188,6 +196,13 @@ jobs:
       - name: MACsec SecY kernel interop
         if: steps.macsec.outputs.available == 'yes'
         run: sudo bash tools/macsec/run_macsec_static_test.sh
+
+      # wolfIP datapath with a static SAK vs a kernel macsec0: ping + TCP.
+      - name: MACsec datapath kernel interop
+        if: steps.macsec.outputs.available == 'yes'
+        run: |
+          make build/test-macsec-link
+          sudo bash tools/macsec/run_macsec_link_test.sh
 
       # Best-effort: the control-plane interop against wpa_supplicant needs
       # both the kernel macsec module and wpa_supplicant, neither guaranteed

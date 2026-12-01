@@ -399,6 +399,7 @@ SUPPLICANT_OBJ := $(patsubst src/%.c,build/%.o,$(SUPPLICANT_SRC)) $(WOLFMKA_OBJ)
 -include build/supplicant/*.d
 -include build/macsec/*.d
 -include build/test/unit_macsec.d
+-include build/macsec-dp/*.d
 -include build/nl80211_sta.d build/wolfsta_main.d
 
 build/supplicant/%.o: src/supplicant/%.c
@@ -493,6 +494,28 @@ build/tools/macsec_sta.o: tools/macsec/macsec_sta.c
 build/macsec-sta: $(SUPPLICANT_OBJ) build/tools/macsec_sta.o
 	@echo "[LD] $@"
 	@$(CC) $(CFLAGS) -o $@ $(BEGIN_GROUP) $(^) $(LDFLAGS) $(WOLFSSL_LIBS) $(END_GROUP)
+
+# TAP binary for tools/macsec/run_macsec_link_test.sh
+build/macsec-dp/wolfip.o: src/wolfip.c
+	@mkdir -p build/macsec-dp
+	@echo "[CC] $< (macsec)"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) -MMD -MP -c $< -o $@
+
+build/macsec-dp/tap_linux.o: src/port/posix/tap_linux.c
+	@mkdir -p build/macsec-dp
+	@echo "[CC] $< (macsec)"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) -MMD -MP -c $< -o $@
+
+build/macsec-dp/test_macsec_link.o: src/test/test_macsec_link.c
+	@mkdir -p build/macsec-dp
+	@echo "[CC] $< (macsec)"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) -MMD -MP -c $< -o $@
+
+build/test-macsec-link: build/macsec-dp/wolfip.o build/macsec-dp/tap_linux.o \
+		build/macsec-dp/test_macsec_link.o $(MACSEC_DP_OBJ)
+	@echo "[LD] $@"
+	@$(CC) $(CFLAGS) -o $@ $(BEGIN_GROUP) $(^) $(LDFLAGS) $(WOLFSSL_LIBS) \
+		$(END_GROUP)
 
 # libFuzzer harness for the network-facing SecY receive path. Needs clang
 # (-fsanitize=fuzzer); the macsec sources are compiled straight into the
