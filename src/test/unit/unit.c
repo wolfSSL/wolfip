@@ -1749,6 +1749,7 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_core, test_sock_sendto_packet_writes_raw_frame);
     tcase_add_test(tc_core, test_sock_sendto_packet_with_sll_updates_dst_mac);
     tcase_add_test(tc_core, test_sock_sendto_packet_too_small);
+    tcase_add_test(tc_core, test_sock_sendto_packet_above_mtu);
     tcase_add_test(tc_core, test_sock_sendto_packet_invalid_fd);
 #endif
     tcase_add_test(tc_core, test_sock_recvfrom_tcp_not_established);

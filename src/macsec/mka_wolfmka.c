@@ -68,6 +68,7 @@ static int secy_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
                               size_t sak_len)
 {
     struct mka_wolfmka *m = (struct mka_wolfmka *)ctx;
+    uint8_t was_active;
     (void)kn;
     if (m->tx == NULL) {
         return -1;
@@ -75,6 +76,7 @@ static int secy_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
     if (!mka_sak_len_agrees(m, sak_len)) {
         return -1;
     }
+    was_active = m->tx->active;
     /* The key is installed but does not take the wire yet: wolfMKA moves
      * transmit onto it with enable_transmit() once every live peer reports
      * receiving on it, which is the make-before-break handover. */
@@ -82,6 +84,10 @@ static int secy_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
                              m->conf_offset, 1 /* include_sci */,
                              1 /* initial PN */) != 0) {
         m->installed = m->tx->active ? 1U : 0U;
+        return -1;
+    }
+    /* set_key() activates the first SA of a channel, as static keys need. */
+    if (!was_active && macsec_tx_sc_set_active(m->tx, an, 0U) != 0) {
         return -1;
     }
     return 0;

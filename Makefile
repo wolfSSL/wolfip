@@ -398,6 +398,7 @@ SUPPLICANT_OBJ := $(patsubst src/%.c,build/%.o,$(SUPPLICANT_SRC)) $(WOLFMKA_OBJ)
 -include $(SUPPLICANT_OBJ:.o=.d)
 -include build/supplicant/*.d
 -include build/macsec/*.d
+-include build/test/unit_macsec.d
 -include build/nl80211_sta.d build/wolfsta_main.d
 
 build/supplicant/%.o: src/supplicant/%.c
@@ -1261,6 +1262,18 @@ build/test/unit-esp: src/test/unit/unit_esp.c
 		-c src/test/unit/unit_esp.c -o build/test/unit_esp.o
 	@echo "[LD] $@"
 	@$(CC) build/test/unit_esp.o -o $@ \
+		$(UNIT_LDFLAGS) $(LDFLAGS) $(UNIT_LIBS) $(WOLFSSL_LIBS)
+
+unit-macsec: build/test/unit-macsec
+
+build/test/unit-macsec: src/test/unit/unit_macsec.c $(MACSEC_DP_OBJ)
+	@mkdir -p build/test/
+	@echo "[CC] unit_macsec.c"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) $(ESP_UNIT_CHECK_CFLAGS) \
+		-MMD -MP -MT $@ -MF build/test/unit_macsec.d \
+		-c src/test/unit/unit_macsec.c -o build/test/unit_macsec.o
+	@echo "[LD] $@"
+	@$(CC) build/test/unit_macsec.o $(MACSEC_DP_OBJ) -o $@ \
 		$(UNIT_LDFLAGS) $(LDFLAGS) $(UNIT_LIBS) $(WOLFSSL_LIBS)
 
 # Unit tests with sanitizers

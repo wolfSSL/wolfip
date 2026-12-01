@@ -140,6 +140,8 @@ static int test_rekey_and_retire(void)
                          == 0, "transmit SA installed under AN 0");
     fails += expect_true(mka_wolfmka_installed(&m) == 0,
                          "not reported installed before transmit is enabled");
+    fails += expect_true(!tx_works(&tx),
+                         "nothing is protected before transmit is enabled");
     fails += expect_true(ops->install_rx_sa(ctx, PEER_SCI, 0, 1, SAK_A, 16)
                          == 0, "receive SA installed under AN 0");
     fails += expect_true(ops->enable_transmit(ctx, 0, true) == 0,

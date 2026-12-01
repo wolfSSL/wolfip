@@ -337,6 +337,10 @@ struct wolfIP_ll_dev {
     /* Optional Wi-Fi vtable. NULL on Ethernet ports. Appended last so adding
      * it does not shift the offsets of the pre-existing members. */
     const struct wolfIP_wifi_ops *wifi_ops;
+#if WOLFIP_ENABLE_MACSEC
+    /* Set while a MACsec SecY is attached; see wolfIP_macsec_attach(). */
+    struct wolfIP_macsec_port *macsec;
+#endif
 };
 
 /* Struct to contain an IP device configuration */
@@ -888,6 +892,49 @@ int wolfIP_vlan_get(struct wolfIP *s, unsigned int if_idx,
                     unsigned int *parent_if_idx, uint16_t *vid,
                     uint8_t *pcp, uint8_t *dei);
 #endif /* WOLFIP_VLAN */
+
+#if WOLFIP_ENABLE_MACSEC
+/* IEEE 802.1AE MACsec on a physical Ethernet interface; docs/macsec_howto.md
+ * describes the frame handling. The caller owns tx and rx[], changes their
+ * keys only from the poll context and keeps them alive until
+ * wolfIP_macsec_detach(). Until tx has an active SA every frame but EAPOL is
+ * dropped while reporting a successful send. While attached, wolfIP_mtu_get()
+ * reports the link MTU, capped at 1514, minus WOLFIP_MACSEC_OVERHEAD, and
+ * wolfIP_mtu_set() still takes the link MTU. Frames already queued keep their
+ * size, so attach before traffic starts. */
+struct macsec_tx_sc;
+struct macsec_rx_sc;
+
+#define WOLFIP_MACSEC_OVERHEAD            32U /* SecTAG with SCI + ICV */
+#define WOLFIP_MACSEC_ACCEPT_UNPROTECTED  0x01U /* deliver unprotected rx */
+
+struct wolfIP_macsec_stats {
+    uint32_t out_pkts_protected;
+    uint32_t out_pkts_untagged;   /* EAPOL sent in the clear */
+    uint32_t out_pkts_dropped;    /* no SA, PN exhausted, crypto, oversize */
+    uint32_t in_pkts_ok;
+    uint32_t in_pkts_untagged;    /* unprotected frames delivered */
+    uint32_t in_pkts_no_tag;      /* unprotected frames dropped */
+    uint32_t in_pkts_bad_tag;     /* malformed frame or crypto error */
+    uint32_t in_pkts_no_sa;       /* no channel or SA for the SCI and AN */
+    uint32_t in_pkts_not_valid;   /* ICV check failed */
+    uint32_t in_pkts_late;        /* below the replay window */
+};
+
+/* Returns 0 on success, -WOLFIP_EINVAL for a NULL stack or tx, a bad index,
+ * an interface with no driver, a VLAN, loopback or non-Ethernet interface,
+ * rx_count of 0 or a NULL rx, or unknown flags. Attaching again replaces the
+ * channels and clears the stats. */
+int wolfIP_macsec_attach(struct wolfIP *s, unsigned int if_idx,
+                         struct macsec_tx_sc *tx, struct macsec_rx_sc *rx,
+                         unsigned int rx_count, uint32_t flags);
+/* Returns 0 on success, -WOLFIP_EINVAL for a NULL stack, a bad index or an
+ * interface with no SecY attached. */
+int wolfIP_macsec_detach(struct wolfIP *s, unsigned int if_idx);
+/* As wolfIP_macsec_detach(), and -WOLFIP_EINVAL for a NULL stats. */
+int wolfIP_macsec_get_stats(struct wolfIP *s, unsigned int if_idx,
+                            struct wolfIP_macsec_stats *stats);
+#endif /* WOLFIP_ENABLE_MACSEC */
 
 /* Callback flags */
 #define CB_EVENT_READABLE 0x01 /* Accepted connection or data available */

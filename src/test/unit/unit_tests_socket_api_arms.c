@@ -1409,6 +1409,38 @@ START_TEST(test_sock_sendto_packet_too_small)
 }
 END_TEST
 
+/* A frame one byte above the interface MTU fails with EINVAL at sendto. */
+START_TEST(test_sock_sendto_packet_above_mtu)
+{
+    struct wolfIP s;
+    int sd;
+    uint8_t frame[129];
+    struct wolfIP_eth_frame *eth = (struct wolfIP_eth_frame *)frame;
+    struct wolfIP_sockaddr_ll sll;
+
+    wolfIP_init(&s);
+    mock_link_init(&s);
+    wolfIP_ipconfig_set(&s, 0x0A000001U, 0xFFFFFF00U, 0);
+    ck_assert_int_eq(wolfIP_mtu_set(&s, TEST_PRIMARY_IF, 128U), 0);
+    sd = wolfIP_sock_socket(&s, AF_PACKET, IPSTACK_SOCK_RAW, 0);
+    ck_assert_int_ge(sd, 0);
+    memset(frame, 0, sizeof(frame));
+    memset(eth->dst, 0xFF, 6);
+    eth->type = ee16(ETH_TYPE_IP);
+    memset(&sll, 0, sizeof(sll));
+    sll.sll_family = AF_PACKET;
+    sll.sll_ifindex = (int)TEST_PRIMARY_IF;
+
+    ck_assert_int_eq(wolfIP_sock_sendto(&s, sd, frame, sizeof(frame), 0,
+                                         (struct wolfIP_sockaddr *)&sll,
+                                         sizeof(sll)), -WOLFIP_EINVAL);
+    ck_assert_int_eq(wolfIP_sock_sendto(&s, sd, frame, sizeof(frame) - 1U, 0,
+                                         (struct wolfIP_sockaddr *)&sll,
+                                         sizeof(sll)),
+                     (int)sizeof(frame) - 1);
+}
+END_TEST
+
 START_TEST(test_sock_sendto_packet_invalid_fd)
 {
     struct wolfIP s;
