@@ -5676,14 +5676,11 @@ static uint16_t transport_checksum(union transport_pseudo_header *ph, void *_dat
     const uint8_t *ptr = (const uint8_t *)ph->buf;
     const uint8_t *data = (const uint8_t *)_data;
     uint16_t len = ee16(ph->ph.len);
-    uint16_t word;
     for (i = 0; i < 12; i += 2) {
-        memcpy(&word, ptr + i, sizeof(word));
-        sum += ee16(word);
+        sum += ((uint32_t)ptr[i] << 8) | ptr[i + 1];
     }
     for (i = 0; i < (len & ~1u); i += 2) {
-        memcpy(&word, data + i, sizeof(word));
-        sum += ee16(word);
+        sum += ((uint32_t)data[i] << 8) | data[i + 1];
     }
     if (len & 0x01) {
         uint16_t spare = 0;
@@ -5706,10 +5703,8 @@ static uint16_t icmp_checksum(struct wolfIP_icmp_packet *icmp, uint16_t len)
     uint32_t sum = 0;
     uint32_t i = 0;
     const uint8_t *ptr = (const uint8_t *)(&icmp->type);
-    uint16_t word;
     for (i = 0; i < (len & ~1u); i += 2) {
-        memcpy(&word, ptr + i, sizeof(word));
-        sum += ee16(word);
+        sum += ((uint32_t)ptr[i] << 8) | ptr[i + 1];
     }
     if (len & 0x01) {
         uint16_t spare = 0;
@@ -5738,9 +5733,7 @@ static void iphdr_set_checksum(struct wolfIP_ip_packet *ip)
      * implicit "caller must clear csum first" precondition. */
     ip->csum = 0;
     for (i = 0; i < ip_hlen; i += 2) {
-        uint16_t word;
-        memcpy(&word, ptr + i, sizeof(word));
-        sum += ee16(word);
+        sum += ((uint32_t)ptr[i] << 8) | ptr[i + 1];
     }
     while (sum >> 16) {
         sum = (sum & 0xffff) + (sum >> 16);
@@ -5762,9 +5755,7 @@ static int iphdr_verify_checksum(struct wolfIP_ip_packet *ip)
         return -1;
 
     for (i = 0; i < ip_hlen; i += 2) {
-        uint16_t word;
-        memcpy(&word, ptr + i, sizeof(word));
-        sum += ee16(word);
+        sum += ((uint32_t)ptr[i] << 8) | ptr[i + 1];
     }
     while (sum >> 16)
         sum = (sum & 0xffff) + (sum >> 16);

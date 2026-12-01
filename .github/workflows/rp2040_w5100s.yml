@@ -1,0 +1,35 @@
+name: RP2040 W5100S Build
+
+on:
+  push:
+    branches: [ 'master', 'main', 'release/**' ]
+  pull_request:
+    branches: [ '*' ]
+
+jobs:
+  rp2040_w5100s_build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Build default firmware
+        run: |
+          set -euo pipefail
+          make -C src/port/rp2040_w5100s
+          test -f src/port/rp2040_w5100s/app.uf2
+          arm-none-eabi-size src/port/rp2040_w5100s/app.elf
+
+      - name: Build throughput test, code in RAM
+        run: |
+          set -euo pipefail
+          make -C src/port/rp2040_w5100s clean
+          make -C src/port/rp2040_w5100s SPEED_TEST=1 RAM_CODE=1 NET_CONSOLE=1 XIP_QUAD=2
+          arm-none-eabi-size src/port/rp2040_w5100s/app.elf
