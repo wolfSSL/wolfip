@@ -20,8 +20,6 @@
  */
 
 #include "macsec_secy.h"
-#include "supplicant_features.h"
-#include "wpa_crypto.h"          /* wpa_secure_zero */
 
 #include <string.h>
 
@@ -32,6 +30,15 @@
 #ifndef HAVE_AESGCM
 #error "wolfIP MACsec SecY requires wolfSSL built with HAVE_AESGCM (./configure --enable-aesgcm)"
 #endif
+
+/* wc_ForceZero() is missing from older wolfSSL releases such as 5.6.6. */
+void macsec_force_zero(void *mem, size_t len)
+{
+    volatile uint8_t *p = (volatile uint8_t *)mem;
+
+    while (len-- > 0U)
+        *p++ = 0;
+}
 
 /* conf_offset is limited to the 802.1AE-permitted values. */
 static int macsec_offset_valid(size_t off)
@@ -226,15 +233,15 @@ int macsec_protect_aes(const struct macsec_protect_params *p, Aes *aes,
                            tag, MACSEC_ICV_LEN,
                            out, (word32)(hdr_len + cleartext_len));
     if (ret != 0) {
-        wpa_secure_zero(nonce, sizeof(nonce));
+        macsec_force_zero(nonce, sizeof(nonce));
         return ret;
     }
 
     memcpy(out + hdr_len + payload_len, tag, MACSEC_ICV_LEN);
     *out_len = total;
 
-    wpa_secure_zero(nonce, sizeof(nonce));
-    wpa_secure_zero(tag, sizeof(tag));
+    macsec_force_zero(nonce, sizeof(nonce));
+    macsec_force_zero(tag, sizeof(tag));
     return 0;
 }
 
@@ -360,9 +367,9 @@ int macsec_validate_aes(const struct macsec_validate_params *p, Aes *aes,
                            nonce, MACSEC_GCM_NONCE_LEN,
                            icv, MACSEC_ICV_LEN,
                            frame, (word32)(hdr_len + cleartext_len));
-    wpa_secure_zero(nonce, sizeof(nonce));
+    macsec_force_zero(nonce, sizeof(nonce));
     if (ret != 0) {
-        wpa_secure_zero(out_payload, sd_len);
+        macsec_force_zero(out_payload, sd_len);
         /* Report a forged frame and a failing crypto backend differently: an
          * MKA-driven caller counts the first against the peer and may tear
          * the Connectivity Association down over it. */

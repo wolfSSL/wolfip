@@ -20,8 +20,6 @@
  */
 
 #include "macsec_sa.h"
-#include "supplicant_features.h"
-#include "wpa_crypto.h"          /* wpa_secure_zero */
 
 #include <string.h>
 
@@ -133,7 +131,7 @@ static void macsec_tx_sa_clear(struct macsec_tx_sa *sa)
     if (sa->in_use) {
         wc_AesFree(&sa->aes);
     }
-    wpa_secure_zero(sa, sizeof(*sa));
+    macsec_force_zero(sa, sizeof(*sa));
 }
 
 static void macsec_rx_sa_clear(struct macsec_rx_sa *sa)
@@ -141,7 +139,7 @@ static void macsec_rx_sa_clear(struct macsec_rx_sa *sa)
     if (sa->in_use) {
         wc_AesFree(&sa->aes);
     }
-    wpa_secure_zero(sa, sizeof(*sa));
+    macsec_force_zero(sa, sizeof(*sa));
 }
 
 void macsec_tx_sc_init(struct macsec_tx_sc *sc)
@@ -389,7 +387,7 @@ void macsec_tx_sc_free(struct macsec_tx_sc *sc)
         for (i = 0; i < (size_t)MACSEC_SA_PER_SC; i++) {
             macsec_tx_sa_clear(&sc->sa[i]);
         }
-        wpa_secure_zero(sc, sizeof(*sc));
+        macsec_force_zero(sc, sizeof(*sc));
     }
 }
 
@@ -401,7 +399,7 @@ void macsec_rx_sc_free(struct macsec_rx_sc *sc)
         for (i = 0; i < (size_t)MACSEC_SA_PER_SC; i++) {
             macsec_rx_sa_clear(&sc->sa[i]);
         }
-        wpa_secure_zero(sc, sizeof(*sc));
+        macsec_force_zero(sc, sizeof(*sc));
     }
 }
 
@@ -514,7 +512,7 @@ int macsec_rx(struct macsec_rx_sc *sc,
         return MACSEC_RX_CRYPTO_ERR;
     }
     if (sc->replay_protect && tag.pn < rsa->lowest_pn) {
-        wpa_secure_zero(out, *out_len);
+        macsec_force_zero(out, *out_len);
         *out_len = 0;
         return MACSEC_RX_REPLAY;
     }

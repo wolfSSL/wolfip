@@ -352,8 +352,8 @@ endif
 endif
 
 # MACsec / MKA (IEEE 802.1AE + 802.1X-2010). Standalone module under
-# src/macsec/ that reuses the supplicant crypto layer (AES key wrap, secure
-# zero). Requires wolfSSL built with --enable-cmac (WOLFSSL_CMAC).
+# src/macsec/; the key hierarchy (macsec_crypto) reuses the supplicant crypto
+# layer for AES key wrap. Requires wolfSSL built with --enable-cmac.
 # The software SecY (macsec_crypto/macsec_secy/macsec_sa) is always built with
 # MACsec. The MKA control plane is provided by the wolfDen wolfMKA library
 # (https://github.com/wolfSSL/wolfDen/tree/main/mka) from a local clone (not a
@@ -363,11 +363,15 @@ WOLFMKA_DIR         ?=
 WOLFMKA_OBJ         :=
 WOLFIP_HAVE_WOLFMKA :=
 
+# wolfip.c datapath flags; WOLFIP_ENABLE_MACSEC=1 alone builds only the module
+MACSEC_CFLAGS := -DWOLFIP_ENABLE_MACSEC=1 -Isrc/macsec
+MACSEC_DP_OBJ := build/macsec/macsec_secy.o build/macsec/macsec_sa.o
+
 ifeq ($(WOLFIP_ENABLE_MACSEC),1)
 SUPPLICANT_SRC += src/macsec/macsec_crypto.c \
                   src/macsec/macsec_secy.c \
                   src/macsec/macsec_sa.c
-CFLAGS += -DWOLFIP_ENABLE_MACSEC=1 -Isrc/macsec
+CFLAGS += -Isrc/macsec
 ifneq ($(WOLFMKA_DIR),)
 ifeq ($(wildcard $(WOLFMKA_DIR)/include/wolfmka/mka_kay.h),)
 $(error WOLFMKA_DIR is set but does not point at a wolfMKA clone (got '$(WOLFMKA_DIR)'))
@@ -393,6 +397,7 @@ SUPPLICANT_OBJ := $(patsubst src/%.c,build/%.o,$(SUPPLICANT_SRC)) $(WOLFMKA_OBJ)
 # -MMD -MP above emit a .d per object; pull them in if present.
 -include $(SUPPLICANT_OBJ:.o=.d)
 -include build/supplicant/*.d
+-include build/macsec/*.d
 -include build/nl80211_sta.d build/wolfsta_main.d
 
 build/supplicant/%.o: src/supplicant/%.c

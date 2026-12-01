@@ -175,6 +175,9 @@ int macsec_validate_aes(const struct macsec_validate_params *p, Aes *aes,
                         size_t *out_payload_len,
                         struct macsec_sectag *out_tag);
 
+/* Zero len bytes at mem in a way the compiler cannot drop. */
+void macsec_force_zero(void *mem, size_t len);
+
 #ifdef __cplusplus
 }
 #endif
