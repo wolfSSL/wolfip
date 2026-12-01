@@ -763,9 +763,9 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     if (ret < 0)
         return -2;
     g_phy_addr = (int)phy;
-    /* nxp_phy_init() returns 1 when auto-negotiation did not finish, which
-     * without a cable it never does */
-    if (ret != 0 || phy_wait_link((uint8_t)phy, &speed100, &full) != 0)
+    /* nxp_phy_init() returns 1 when auto-negotiation has not finished yet:
+     * keep waiting for it, and for the link, in phy_wait_link() */
+    if (phy_wait_link((uint8_t)phy, &speed100, &full) != 0)
         return -3;
 
     enet_mac_start(mac, speed100, full);
