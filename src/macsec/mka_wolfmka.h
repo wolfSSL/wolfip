@@ -49,8 +49,9 @@ extern "C" {
 typedef int (*mka_wolfmka_send_fn)(void *ctx, const uint8_t *frame, size_t len);
 
 /* One wolfMKA-backed MKA participant plus the wolfIP glue. Statically
- * allocatable. The tx/rx Secure Channels are owned by the caller (the wolfIP
- * datapath); wolfMKA installs SAKs into them through the SecY callbacks. */
+ * allocatable. The caller provides the tx/rx Secure Channels; wolfMKA
+ * installs SAKs into them through the SecY callbacks and mka_wolfmka_free()
+ * frees them. */
 struct mka_wolfmka {
     MkaParticipant       p;
     MkaRandom           *rng;
@@ -71,8 +72,8 @@ struct mka_wolfmka {
 
 /* Initialise with a pre-shared CAK/CKN. sci is our Secure Channel Identifier
  * (MAC || port). priority is the Key Server priority; key_server_capable lets
- * us be elected. tx/rx are the caller's software SecY channels. Returns 0 on
- * success, negative on error. */
+ * us be elected. tx/rx are the caller's software SecY channels; they must hold
+ * no keys and are initialised here. Returns 0 on success, negative on error. */
 int mka_wolfmka_init_psk(struct mka_wolfmka *m,
                          mka_wolfmka_send_fn send, void *send_ctx,
                          const uint8_t *cak, size_t cak_len,
@@ -121,7 +122,8 @@ int mka_wolfmka_tick(struct mka_wolfmka *m, uint32_t now_ms);
 /* 1 once a transmit SA has been agreed and enabled (for status / tests). */
 int mka_wolfmka_installed(const struct mka_wolfmka *m);
 
-/* Tear down and zeroise. */
+/* Tear down and zeroise, freeing the tx/rx channels too. Call it from the poll
+ * context after wolfIP_macsec_detach(). */
 void mka_wolfmka_free(struct mka_wolfmka *m);
 
 #ifdef __cplusplus

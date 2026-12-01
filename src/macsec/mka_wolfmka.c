@@ -81,6 +81,7 @@ static int secy_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
     if (macsec_tx_sc_set_key(m->tx, sak, sak_len, sci, an, m->encrypt,
                              m->conf_offset, 1 /* include_sci */,
                              1 /* initial PN */) != 0) {
+        m->installed = m->tx->active ? 1U : 0U;
         return -1;
     }
     return 0;
@@ -329,7 +330,11 @@ int mka_wolfmka_init_psk(struct mka_wolfmka *m,
     MkaParticipantConfig cfg;
     int                  ret;
 
-    if (m == NULL || cak == NULL || ckn == NULL || sci == NULL) {
+    if (m == NULL) {
+        return -1;
+    }
+    memset(m, 0, sizeof(*m));
+    if (cak == NULL || ckn == NULL || sci == NULL) {
         return -1;
     }
     /* A CAK is 128 or 256 bits (802.1X-2010 6.2.1). Checking only the upper
@@ -347,7 +352,6 @@ int mka_wolfmka_init_psk(struct mka_wolfmka *m,
         return -1;
     }
 
-    memset(m, 0, sizeof(*m));
     m->send     = send;
     m->send_ctx = send_ctx;
     m->tx       = tx;
@@ -437,6 +441,10 @@ int mka_wolfmka_init_eap(struct mka_wolfmka *m,
     uint8_t ckn[MACSEC_KEY_LEN_MAX];
     int     ret;
 
+    if (m == NULL) {
+        return -1;
+    }
+    memset(m, 0, sizeof(*m));
     if (msk == NULL || eap_session_id == NULL) {
         return -1;
     }
@@ -496,6 +504,12 @@ void mka_wolfmka_free(struct mka_wolfmka *m)
     }
     if (m->rng != NULL) {
         wm_Crypto_RandomFree(m->rng);
+    }
+    if (m->tx != NULL) {
+        macsec_tx_sc_free(m->tx);
+    }
+    if (m->rx != NULL) {
+        macsec_rx_sc_free(m->rx);
     }
     /* Zeroise the wrapper: it holds no key material of its own, but scrubbing
      * clears the participant state and the tx/rx SC pointers so nothing stale
