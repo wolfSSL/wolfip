@@ -806,26 +806,71 @@ static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     return (int)len;
 }
 
+/* 96-bit unique device ID, hashed into the default MAC. The N6 holds its
+ * unique ID in BSEC, so it keeps a fixed MAC. */
+#if defined(STM32H7)
+#define STM32_ETH_UID_BASE  0x1FF1E800UL
+#elif defined(STM32H5)
+#define STM32_ETH_UID_BASE  0x08FFF800UL
+/* The unique ID cannot be read through the instruction cache: with ICACHE
+ * enabled the load takes a bus fault, so the cache is turned off for it. */
+#define STM32_ETH_ICACHE_CR (*(volatile uint32_t *)0x40030400UL)
+#define STM32_ETH_ICACHE_SR (*(volatile uint32_t *)0x40030404UL)
+#define STM32_ETH_ICACHE_CR_EN    (1U << 0)
+#define STM32_ETH_ICACHE_SR_BUSYF (1U << 0)
+#endif
+#define FNV1A_OFFSET_BASIS  2166136261U
+#define FNV1A_PRIME         16777619U
+
 static void stm32_eth_generate_mac(uint8_t mac[6])
 {
+#ifdef STM32_ETH_UID_BASE
+    const volatile uint32_t *uid = (const volatile uint32_t *)STM32_ETH_UID_BASE;
+    uint32_t h = FNV1A_OFFSET_BASIS;
+    uint32_t i;
+    uint32_t id[3];
+#ifdef STM32_ETH_ICACHE_CR
+    uint32_t icache_en = STM32_ETH_ICACHE_CR & STM32_ETH_ICACHE_CR_EN;
+#endif
+#endif
+
     /* Generate a locally-administered MAC address. */
     mac[0] = 0x02;
     mac[1] = 0x11;
-#if defined(STM32H7)
-    mac[2] = 0x22;
-    mac[3] = 0x33;
-    mac[4] = 0x44;
-    mac[5] = 0x55;
-#elif defined(STM32N6)
+#ifdef STM32_ETH_UID_BASE
+    /* FNV-1a of the unique ID: two boards on one LAN are very unlikely to
+     * share a MAC */
+#ifdef STM32_ETH_ICACHE_CR
+    if (icache_en) {
+        while ((STM32_ETH_ICACHE_SR & STM32_ETH_ICACHE_SR_BUSYF) != 0U) {
+        }
+        STM32_ETH_ICACHE_CR &= ~STM32_ETH_ICACHE_CR_EN;
+        __asm volatile ("dsb sy" ::: "memory");
+        __asm volatile ("isb sy" ::: "memory");
+    }
+#endif
+    for (i = 0; i < 3U; i++) {
+        id[i] = uid[i];
+    }
+#ifdef STM32_ETH_ICACHE_CR
+    if (icache_en) {
+        STM32_ETH_ICACHE_CR |= STM32_ETH_ICACHE_CR_EN;
+        __asm volatile ("dsb sy" ::: "memory");
+        __asm volatile ("isb sy" ::: "memory");
+    }
+#endif
+    for (i = 0; i < 12U; i++) {
+        h = (h ^ ((id[i / 4U] >> ((i % 4U) * 8U)) & 0xFFU)) * FNV1A_PRIME;
+    }
+    for (i = 2; i < 6U; i++) {
+        h = (h ^ i) * FNV1A_PRIME;
+        mac[i] = (uint8_t)(h >> 24);
+    }
+#else
     mac[2] = 0xCC;
     mac[3] = 0xDD;
     mac[4] = 0x55;
     mac[5] = 0x66;
-#else
-    mac[2] = 0xAA;
-    mac[3] = 0xBB;
-    mac[4] = 0x22;
-    mac[5] = 0x33;
 #endif
 }
 
