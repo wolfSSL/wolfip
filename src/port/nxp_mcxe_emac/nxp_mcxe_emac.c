@@ -98,7 +98,6 @@
 #define MDIO_TIMEOUT_US         1000U
 #define CLOCK_TIMEOUT_US        1000U
 #define EMAC_RESET_TIMEOUT_US   10000U
-#define TX_TIMEOUT_US           5000U   /* a maximum frame at 10 Mbit/s */
 
 /* Frame buffers and descriptors are 64-byte aligned */
 #define EMAC_ALIGN              __attribute__((aligned(64)))
@@ -657,47 +656,22 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     return ret;
 }
 
-/* Wait until the DMA has sent the frame in descriptor d. This polls rather
- * than sleeping in wfi: the core cycle counter stops while the core sleeps,
- * so a transmitter that never raises its interrupt would never time out. */
-static int tx_wait(const struct emac_desc *d)
-{
-    uint32_t start = DWT_CYCCNT;
-    uint32_t ticks = us_to_cycles(TX_TIMEOUT_US);
-
-    while ((d->des3 & EMAC_DES3_OWN) != 0U) {
-        if ((DWT_CYCCNT - start) >= ticks)
-            return -1;
-    }
-    return 0;
-}
-
 static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 {
     uint32_t idx = g_tx_idx;
     uint32_t next = (idx + 1U) % EMAC_TX_DESC_NUM;
     struct emac_desc *d = &g_tx_desc[idx];
-    int rc;
-#if NXP_MCXE_EMAC_STATS
-    uint32_t start;
-#endif
     (void)dev;
 
     if (frame == NULL || len == 0U || len > EMAC_MAX_FRAME_LEN)
         return -1;
-    /* Ring full: wait for the oldest frame rather than fail, since wolfIP
-     * does not retry a dropped ACK */
+    /* Ring full: wolfIP polls again soon and retries the frame (TCP data
+     * and ACKs) rather than wait here inside wolfIP_poll() */
     if ((d->des3 & EMAC_DES3_OWN) != 0U) {
 #if NXP_MCXE_EMAC_STATS
-        start = DWT_CYCCNT;
-        rc = tx_wait(d);
-        g_stats.tx_wait_cycles += DWT_CYCCNT - start;
         g_stats.tx_ring_full++;
-#else
-        rc = tx_wait(d);
 #endif
-        if (rc != 0)
-            return -WOLFIP_EAGAIN;
+        return -WOLFIP_EAGAIN;
     }
 
     /* wolfIP reuses its buffer when send() returns, so the frame is copied

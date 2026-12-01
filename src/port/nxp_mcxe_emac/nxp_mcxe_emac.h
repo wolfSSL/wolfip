@@ -116,12 +116,13 @@ uint32_t nxp_mcxe_emac_bus_errors(void);
 #if NXP_MCXE_EMAC_STATS
 /* Driver counters since the last nxp_mcxe_emac_stats_reset(). Cycle
  * counts are core clock cycles; copy_cycles is included in rx_cycles and
- * tx_cycles, tx_wait_cycles in tx_cycles. */
+ * tx_cycles. */
 struct nxp_mcxe_emac_stats {
     uint64_t rx_cycles;         /* poll() calls that returned a frame */
     uint64_t idle_cycles;       /* poll() calls that found no frame */
     uint64_t tx_cycles;         /* send() calls */
-    uint64_t tx_wait_cycles;    /* send() waiting for a free descriptor */
+    uint64_t tx_wait_cycles;    /* always 0: send() does not wait (same
+                                 * layout as nxp_mcxe_enet_stats) */
     uint64_t copy_cycles;       /* frame copies, both directions */
     uint64_t rx_bytes;
     uint64_t tx_bytes;

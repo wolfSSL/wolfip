@@ -43,14 +43,14 @@ The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) and the timestamp cl
 | `NXP_MCXE_EMAC_PBL` | `8` | DMA burst length in beats. |
 | `NXP_MCXE_EMAC_SYSBUS` | `0x1001` | `DMA_SysBus_Mode`: fixed, address-aligned bursts (FB, AAL), slightly faster on transmit than the reset value 0 |
 | `NXP_MCXE_EMAC_TX_OSF` | `1` | transmit DMA operates on the second frame. |
-| `NXP_MCXE_EMAC_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying and waiting for a free transmit descriptor; read with `nxp_mcxe_emac_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
+| `NXP_MCXE_EMAC_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying, and the sends that found the transmit ring full; read with `nxp_mcxe_emac_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
 
 ## Data path
 
 wolfIP hands the driver its own buffers: `poll()` must fill the buffer it is given, and `send()` must be done with the buffer when it returns.
 
 - Receive: the DMA writes each frame into one of the receive ring buffers (4 by default, 1536 bytes, one frame each, FCS stripped). `poll()` copies it into the wolfIP buffer and hands the descriptor back to the DMA. Frames with an error status are dropped in the same call, so that `poll()` returns 0 only when the ring is empty.
-- Transmit: `send()` copies each frame into one of the transmit ring buffers (8 by default) and returns while the MAC sends it in the background; the MAC pads short frames and appends the FCS. When all are in use, `send()` polls until the oldest has gone out, for at most 5 ms.
+- Transmit: `send()` copies each frame into one of the transmit ring buffers (8 by default) and returns while the MAC sends it in the background; the MAC pads short frames and appends the FCS. When all are in use, `send()` returns `-WOLFIP_EAGAIN` at once and wolfIP sends the frame again on a later poll.
 
 ## Memory
 
