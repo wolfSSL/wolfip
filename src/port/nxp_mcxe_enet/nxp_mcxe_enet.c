@@ -228,33 +228,43 @@ static uint16_t edma_size(uintptr_t addr, uint32_t *bytes)
     return DMA_SIZE_8BIT;
 }
 
-/* Stop the channel after a timeout, before its buffers change hands. A
- * channel that has not started yet is kept from starting by clearing START.
- * A running one is cancelled with CR.CX, which retires it after its current
- * read and write; only one channel runs at a time, so with ACTIVE set that is
- * this one.
+/* Make sure the channel is idle after a timeout, before its buffers change
+ * hands. The controller may be shared with the application, so nothing here
+ * aborts a transfer: CR.CX and CR.ECX cancel whichever channel is executing,
+ * which can be another one by the time the write lands. Instead CR.HALT
+ * stops the controller from starting channels, while the one executing
+ * runs to its end. A running copy then finishes by itself (one minor loop
+ * of at most a frame), and a copy that has not started is withdrawn by
+ * clearing START, which the halted controller can no longer act on. Other
+ * channels are delayed for that time, not cancelled. HALT is cleared again
+ * only if it was clear before (CR.HOE also sets it on an error).
  *
  * This waits for as long as the channel takes to stop. The receive copy
  * writes into the caller's buffer, which wolfIP keeps on the stack, so
  * returning while the channel may still write it would corrupt memory that
- * no later check can protect. A channel that ignores the cancel is a
- * hardware fault: the driver stops here, for the watchdog to catch. */
+ * no later check can protect. A channel that never ends is a hardware fault:
+ * the driver stops here, for the watchdog to catch. */
 static void edma_stop(uint32_t ch)
 {
+    uint32_t halted = DMA_CR & DMA_CR_HALT;
     uint16_t csr;
 
+    if (halted == 0U)
+        DMA_CR |= DMA_CR_HALT;
+    __asm__ volatile ("dsb" ::: "memory");
+    /* Until neither started nor running: a copy the controller took just
+     * before HALT counts as running, and is waited for */
     for (;;) {
         csr = DMA_TCD_CSR(ch);
-        if ((csr & (DMA_CSR_START | DMA_CSR_ACTIVE)) == 0U)
-            break;
-        if ((csr & DMA_CSR_ACTIVE) != 0U) {
-            if ((DMA_CR & DMA_CR_CX) == 0U)
-                DMA_CR |= DMA_CR_CX;
-        }
-        else {
+        if ((csr & DMA_CSR_ACTIVE) == 0U) {
+            if ((csr & DMA_CSR_START) == 0U)
+                break;
             DMA_TCD_CSR(ch) = 0U;
         }
     }
+    __asm__ volatile ("dsb" ::: "memory");
+    if (halted == 0U)
+        DMA_CR &= ~DMA_CR_HALT;
 }
 
 /* Copy with the eDMA channel and wait for it. Each side uses the widest

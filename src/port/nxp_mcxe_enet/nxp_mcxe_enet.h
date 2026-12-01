@@ -52,9 +52,11 @@
 /* 1: copy frames between the descriptor rings and the wolfIP buffers with
  * an eDMA channel instead of memcpy. The CPU waits for each copy, because
  * wolfIP needs the data when poll() or send() returns. A copy that fails is
- * done again with memcpy. A timed-out copy is cancelled, and the driver
- * waits for the channel to stop before it hands either buffer back: a
- * channel that never stops (a hardware fault) hangs the driver. */
+ * done again with memcpy. After a timeout the driver halts the controller's
+ * channel starts (CR.HALT), lets a running copy finish or withdraws one not
+ * started, and only then hands either buffer back; no transfer of another
+ * channel is cancelled. A channel that never ends (a hardware fault) hangs
+ * the driver. */
 #ifndef NXP_MCXE_ENET_EDMA
 #define NXP_MCXE_ENET_EDMA      1
 #endif
