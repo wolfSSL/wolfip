@@ -2436,6 +2436,19 @@ static uint32_t get_be32(const uint8_t *p)
     return ee32(be);
 }
 
+/* A 32-bit word in host byte order from any alignment. Byte loads, not
+ * memcpy: Thumb-1 GCC emits a library call for every 4-byte memcpy. A
+ * macro, because at -Os GCC does not inline a helper used this often. */
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+#define CSUM_LOAD32(p) (((uint32_t)(p)[0] << 24) | \
+                        ((uint32_t)(p)[1] << 16) | \
+                        ((uint32_t)(p)[2] << 8) | (uint32_t)(p)[3])
+#else
+#define CSUM_LOAD32(p) ((uint32_t)(p)[0] | ((uint32_t)(p)[1] << 8) | \
+                        ((uint32_t)(p)[2] << 16) | \
+                        ((uint32_t)(p)[3] << 24))
+#endif
+
 /* Add len bytes at p to a running one's complement sum (RFC 1071). The data
  * is summed as 32-bit words in host byte order: the folded sum is the same
  * as one of 16-bit network order words, byte swapped (RFC 1071 2(B)), and
@@ -2448,16 +2461,16 @@ static uint64_t csum_add(uint64_t sum, const uint8_t *p, uint32_t len)
     uint8_t tail[2];
 
     while (len >= 16U) {
-        memcpy(&w0, p, sizeof(w0));
-        memcpy(&w1, p + 4, sizeof(w1));
-        memcpy(&w2, p + 8, sizeof(w2));
-        memcpy(&w3, p + 12, sizeof(w3));
+        w0 = CSUM_LOAD32(p);
+        w1 = CSUM_LOAD32(p + 4);
+        w2 = CSUM_LOAD32(p + 8);
+        w3 = CSUM_LOAD32(p + 12);
         sum += (uint64_t)w0 + w1 + w2 + w3;
         p += 16;
         len -= 16U;
     }
     while (len >= 4U) {
-        memcpy(&w0, p, sizeof(w0));
+        w0 = CSUM_LOAD32(p);
         sum += w0;
         p += 4;
         len -= 4U;

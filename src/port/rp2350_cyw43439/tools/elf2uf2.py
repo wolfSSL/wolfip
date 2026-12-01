@@ -7,9 +7,13 @@ Reads PT_LOAD segments from the input ELF and emits 256-byte UF2 blocks
 targeting the XIP flash window at 0x10000000.
 
 Usage:
-    elf2uf2.py app.elf app.uf2 [--family arm|riscv]
+    elf2uf2.py app.elf app.uf2 [--family arm|riscv|rp2040]
+    elf2uf2.py image.bin image.uf2 --base 0x10000000 [--family ...]
 
-family default = arm (RP2350 Cortex-M33). Use riscv for Hazard3 builds.
+With --base the input is a raw binary placed at that address.
+
+family default = arm (RP2350 Cortex-M33). Use riscv for Hazard3 builds
+and rp2040 for RP2040 (Cortex-M0+) images.
 """
 
 import struct
@@ -24,6 +28,7 @@ UF2_FLAG_FAMILY  = 0x00002000
 FAMILY_RP2350_ARM_S   = 0xe48bff59
 FAMILY_RP2350_RISCV   = 0xe48bff5b
 FAMILY_RP2350_ARM_NS  = 0xe48bff5a
+FAMILY_RP2040         = 0xe48bff56
 
 # ELF reading (32-bit, little-endian only - matches RP2350 builds).
 def parse_elf_segments(elf_bytes):
@@ -85,16 +90,24 @@ def main():
     elf = Path(sys.argv[1])
     uf2 = Path(sys.argv[2])
     family = 'arm'
+    base = None
     for a in sys.argv[3:]:
         if a.startswith('--family='): family = a.split('=', 1)[1]
         elif a == '--family' and sys.argv.index(a) + 1 < len(sys.argv):
             family = sys.argv[sys.argv.index(a) + 1]
+        elif a.startswith('--base='): base = int(a.split('=', 1)[1], 0)
+        elif a == '--base' and sys.argv.index(a) + 1 < len(sys.argv):
+            base = int(sys.argv[sys.argv.index(a) + 1], 0)
     fid = {'arm': FAMILY_RP2350_ARM_S,
            'arm-ns': FAMILY_RP2350_ARM_NS,
-           'riscv': FAMILY_RP2350_RISCV}.get(family)
+           'riscv': FAMILY_RP2350_RISCV,
+           'rp2040': FAMILY_RP2040}.get(family)
     if fid is None:
-        raise SystemExit("--family must be arm | arm-ns | riscv")
-    segs = parse_elf_segments(elf.read_bytes())
+        raise SystemExit("--family must be arm | arm-ns | riscv | rp2040")
+    if base is not None:
+        segs = [(base, elf.read_bytes())]
+    else:
+        segs = parse_elf_segments(elf.read_bytes())
     blob = emit_uf2(segs, fid)
     uf2.write_bytes(blob)
     print(f"wrote {uf2} ({len(blob)} bytes, "

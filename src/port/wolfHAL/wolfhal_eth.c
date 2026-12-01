@@ -50,6 +50,8 @@ static int wolfhal_eth_send(struct wolfIP_ll_dev *dev, void *buf, uint32_t len)
     whal_Error err;
 
     err = whal_Eth_Send(ctx->eth, buf, (size_t)len);
+    if (err == WHAL_ENOTREADY)
+        return -WOLFIP_EAGAIN;
     if (err != WHAL_SUCCESS)
         return -1;
 
