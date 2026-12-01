@@ -159,6 +159,11 @@ jobs:
           make build/test-httpc
           ./build/test-httpc
 
+      - name: Versal update device tree lookup unit test
+        run: |
+          make build/test-ota-fdt
+          ./build/test-ota-fdt
+
       - name: Build TFTP interop test
         run: |
           make build/test-tftp-interop

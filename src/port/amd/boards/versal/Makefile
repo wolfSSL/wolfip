@@ -106,7 +106,7 @@ ifeq ($(OTA),1)
     OTA_TRAILER_SKIP ?= 48
     CFLAGS += -DWOLFIP_OTA -DOTA_APP_VERSION=$(OTA_VERSION)
     WB_OBJS := versal.o libwolfboot.o
-    OTA_OBJS := ota_store.o syscalls_stub.o $(WB_OBJS)
+    OTA_OBJS := ota_store.o ota_fdt.o syscalls_stub.o $(WB_OBJS)
     # Transport: https (TLS 1.3, ML-KEM hybrid, mutual authentication) or
     # tftp. https needs WOLFSSL=/path/to/wolfssl and OTA_CERTS=<dir holding
     # ota_certs.h with ca_cert_der, device_cert_der and device_key_der>.
