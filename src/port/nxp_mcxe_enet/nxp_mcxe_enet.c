@@ -446,19 +446,24 @@ void nxp_mcxe_enet_irq_handler(void)
 #endif
 
 /* Wait for link. Returns 0 with the speed and duplex the PHY negotiated,
- * from the abilities both ends advertised, or -1 without link after 5 s. */
+ * from the abilities both ends advertised, or -1 without link after 5 s.
+ * A failed MDIO read of either advertisement is polled again: its data
+ * register does not hold the value. */
 static int phy_wait_link(uint8_t phy, int *speed100, int *full)
 {
     uint16_t bmsr;
+    uint16_t anar;
+    uint16_t anlpar;
     uint16_t common;
     uint32_t polls;
 
     for (polls = 0; polls < PHY_LINK_POLLS; polls++) {
         bmsr = phy_read(phy, PHY_BMSR);
         if (bmsr != 0xFFFFU && (bmsr & BMSR_LINK) != 0U &&
-                (bmsr & BMSR_ANEG_COMPLETE) != 0U) {
-            common = (uint16_t)(phy_read(phy, PHY_ANAR) &
-                                phy_read(phy, PHY_ANLPAR));
+                (bmsr & BMSR_ANEG_COMPLETE) != 0U &&
+                mdio_read(phy, PHY_ANAR, &anar) == 0 &&
+                mdio_read(phy, PHY_ANLPAR, &anlpar) == 0) {
+            common = (uint16_t)(anar & anlpar);
             *speed100 = ((common & (ANAR_100FD | ANAR_100HD)) != 0U);
             if (*speed100)
                 *full = ((common & ANAR_100FD) != 0U);

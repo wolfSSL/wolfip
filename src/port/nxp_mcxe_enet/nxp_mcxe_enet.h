@@ -92,11 +92,13 @@
 #define NXP_MCXE_ENET_SYSMPU_RGD    1U
 #endif
 
-/* Reset the PHY, wait up to 5 s for link, start the MAC, and populate ll
+/* Reset the PHY, wait for link, start the MAC, and populate ll
  * with the MAC address, interface name and poll/send callbacks. May be
  * called again to restart the interface. Returns 0 when the MAC is running,
  * -2 when no PHY responds, -3 without link, and -4 when the MAC does not
- * come out of reset. */
+ * come out of reset. Without link the call blocks for up to about 10 s:
+ * the PHY bring-up waits up to about 5 s for auto-negotiation, then up to
+ * 5 s more for the link. */
 int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
 /* MDIO address of the PHY, or -1 before the PHY was found. */
