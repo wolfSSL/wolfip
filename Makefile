@@ -188,7 +188,7 @@ ESP_OBJ=build/esp/wolfip.o \
 HAVE_WOLFSSL:=$(shell printf "#include <wolfssl/options.h>\nint main(void){return 0;}\n" | $(CC) $(CFLAGS) $(if $(WOLFSSL_PREFIX),-I$(WOLFSSL_PREFIX)/include) -x c - -c -o /dev/null 2>/dev/null && echo 1)
 
 # Require wolfSSL unless the requested goals are wolfSSL-independent (unit/cppcheck/clean).
-REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc,$(MAKECMDGOALS))
+REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc build/test-ota-fdt,$(MAKECMDGOALS))
 ifeq ($(strip $(MAKECMDGOALS)),)
   ifeq ($(HAVE_WOLFSSL),)
     $(warning wolfSSL headers not found. Skipping wolfSSL-dependent targets)
@@ -533,6 +533,12 @@ build/test-cyw43-sdpcm: build/port/rp2350_cyw43439/cyw43_sdpcm.o \
 # stack (httpc.c includes only stdint/string).
 build/test/test_httpc.o:CFLAGS+=-Isrc/http
 build/test-httpc: build/http/httpc.o build/test/test_httpc.o
+	@echo "[LD] $@"
+	@$(CC) $(CFLAGS) -o $@ $(^)
+
+# Versal update demo device tree lookup - pure logic, host-compiled.
+build/test/test_ota_fdt.o:CFLAGS+=-Isrc/port/amd/boards/versal
+build/test-ota-fdt: build/port/amd/boards/versal/ota_fdt.o build/test/test_ota_fdt.o
 	@echo "[LD] $@"
 	@$(CC) $(CFLAGS) -o $@ $(^)
 
