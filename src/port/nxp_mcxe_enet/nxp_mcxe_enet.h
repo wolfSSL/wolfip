@@ -83,7 +83,8 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 /* MDIO address of the PHY, or -1 before the PHY was found. */
 int nxp_mcxe_enet_phy_addr(void);
 
-/* MDIO clause-22 read of the PHY (0xFFFF on error). */
+/* MDIO clause-22 read of the PHY (0xFFFF on error). After an MDIO
+ * transfer times out, every read fails until nxp_mcxe_enet_init(). */
 uint16_t nxp_mcxe_enet_phy_read(uint8_t reg);
 
 /* Non-zero when the PHY reports link up. A drop that recovered between two

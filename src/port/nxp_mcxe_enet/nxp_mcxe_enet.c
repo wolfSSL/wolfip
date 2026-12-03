@@ -98,6 +98,10 @@ static struct enet_dma_mem g_dma;
 static uint32_t g_rx_idx;
 static uint32_t g_tx_idx;
 static int g_running;
+/* Set when an MDIO transfer times out: later ones fail at once, so the
+ * PHY waits (MDIO_TIMEOUT polls) cannot each wait for the timeout. Cleared
+ * by nxp_mcxe_enet_init(). */
+static int g_mdio_failed;
 static int g_phy_addr = -1;
 static uint8_t g_mac[6];
 static int g_speed100;
@@ -165,8 +169,10 @@ static int mdio_wait(void)
     uint32_t ticks = us_to_cycles(MDIO_TIMEOUT_US);
 
     while ((ENET_EIR & ENET_EIR_MII) == 0U) {
-        if ((DWT_CYCCNT - start) >= ticks)
+        if ((DWT_CYCCNT - start) >= ticks) {
+            g_mdio_failed = 1;
             return -1;
+        }
     }
     ENET_EIR = ENET_EIR_MII;
     return 0;
@@ -197,6 +203,8 @@ static int mdio_read(uint8_t phy, uint8_t reg, uint16_t *value)
 {
     int ret;
 
+    if (g_mdio_failed)
+        return -1;
     mdio_clock_set();
     ENET_EIR = ENET_EIR_MII;
     ENET_MMFR = ENET_MMFR_ST | ENET_MMFR_OP_READ | ENET_MMFR_PA(phy) |
@@ -209,6 +217,8 @@ static int mdio_read(uint8_t phy, uint8_t reg, uint16_t *value)
 
 static int mdio_write(uint8_t phy, uint8_t reg, uint16_t value)
 {
+    if (g_mdio_failed)
+        return -1;
     mdio_clock_set();
     ENET_EIR = ENET_EIR_MII;
     ENET_MMFR = ENET_MMFR_ST | ENET_MMFR_OP_WRITE | ENET_MMFR_PA(phy) |
@@ -734,6 +744,7 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
         g_running = 0;
     }
     g_phy_addr = -1;
+    g_mdio_failed = 0;
 
 #if NXP_MCXE_ENET_SYSMPU
     enet_mpu_init();
