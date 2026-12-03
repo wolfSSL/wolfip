@@ -46,6 +46,15 @@ This directory contains a bare-metal port of wolfIP for the STM32H563 microcontr
 - ST-LINK debugger (built-in on NUCLEO boards)
 - USB cable for serial output
 
+### STM32H573I-DK
+
+The same port runs on the STM32H573I-DK. Build with `BOARD=stm32h573i_dk` to select its pinout: the ST-LINK VCP console on USART1 (PA9) and ETH_TXD1 on PG12. All other RMII pins and the LED (PF4) are the same as on the NUCLEO-H563ZI. `TZEN=0` only.
+
+```bash
+CC=arm-none-eabi-gcc OBJCOPY=arm-none-eabi-objcopy \
+make BOARD=stm32h573i_dk ENABLE_HTTPS=1 ENABLE_SSH=1 ENABLE_MQTT_BROKER=1
+```
+
 ## Software Requirements
 
 - ARM GCC toolchain (`arm-none-eabi-gcc`)

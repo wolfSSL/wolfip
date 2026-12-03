@@ -172,6 +172,15 @@ else
 # -----------------------------------------------------------------------------
 # In-tree bare-metal drivers (default)
 # -----------------------------------------------------------------------------
+# BOARD=stm32h573i_dk selects the STM32H573I-DK pinout (USART1 console on
+# PA9, ETH_TXD1 on PG12). Any other value keeps the NUCLEO-H563ZI pinout.
+ifeq ($(BOARD),stm32h573i_dk)
+  ifeq ($(TZEN),1)
+    $(error BOARD=stm32h573i_dk currently only supports TZEN=0)
+  endif
+  CFLAGS += -DBOARD_STM32H573I_DK
+endif
+
 # Select linker script based on TZEN setting
 ifeq ($(TZEN),1)
   LDSCRIPT := target_tzen.ld
@@ -585,6 +594,13 @@ factory.bin: app_v1_signed.bin $(WOLFBOOT_ROOT)/wolfboot.bin
 
 factory: factory.bin
 
+# main.c depends on BOARD; rebuild it when the board changes
+BOARD_STAMP := .board-$(BOARD)
+$(BOARD_STAMP):
+	rm -f .board-*
+	touch $@
+main.o: $(BOARD_STAMP)
+
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -598,7 +614,7 @@ $(WOLFHAL_ROOT)/%.o: $(WOLFHAL_ROOT)/%.c
 	$(CC) $(filter-out -Werror,$(CFLAGS)) -c $< -o $@
 
 clean:
-	rm -f *.o app.elf app.bin
+	rm -f *.o app.elf app.bin .board-*
 	rm -f app_v1_signed.bin factory.bin wolfboot_padded.bin
 	rm -f $(ROOT)/src/*.o
 	rm -f $(ROOT)/src/port/*.o
