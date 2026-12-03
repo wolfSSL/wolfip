@@ -1,0 +1,8 @@
+*.o
+*.elf
+*.bin
+*.uf2
+*.map
+boot2_padded.S
+target.ld
+build.cfg
