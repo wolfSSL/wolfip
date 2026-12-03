@@ -2,7 +2,7 @@
 
 Ethernet driver for the NXP MCX E247: it programs the ENET MAC and the PHY (over MDIO, with the clause-22 registers every PHY has). It can be polled or interrupt driven.
 
-It is consumed by the wolfBoot test-app, which links wolfIP core, this driver and the TFTP client. See the NXP MCXE247 section of the wolfBoot `docs/Targets.md` for the build.
+It is consumed by the wolfBoot test-app, which links wolfIP core and this driver. With networking enabled (`ENABLE_WOLFIP=1`) the test-app runs a TCP and UDP throughput server by default; the TFTP client test needs `WOLFBOOT_TEST_TFTP=1`. See [NXP MCXE247: Network test](https://github.com/wolfSSL/wolfBoot/blob/master/docs/Targets.md#nxp-mcxe247-network-test) in the wolfBoot `docs/Targets.md` for the build.
 
 ## Files
 
@@ -36,14 +36,14 @@ The driver finds the PHY on the MDIO bus, resets it and runs auto-negotiation wi
 | `NXP_MCXE_ENET_IRQ_PRIO` | `0x80` | NVIC priority of the ENET interrupts |
 | `NXP_MCXE_ENET_SYSMPU` | `1` | program a system MPU region descriptor that lets the ENET bus master reach the driver's descriptors and frame buffers, and nothing else. `0`: the application sets up the system MPU. |
 | `NXP_MCXE_ENET_SYSMPU_RGD` | `1` | region descriptor used (1-15), reserved for the driver |
-| `NXP_MCXE_ENET_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying and waiting for a free transmit descriptor; read with `nxp_mcxe_enet_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
+| `NXP_MCXE_ENET_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring and copying, and the sends refused because the transmit ring was full; read with `nxp_mcxe_enet_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
 
 ## Data path
 
 wolfIP hands the driver its own buffers: `poll()` must fill the buffer it is given, and `send()` must be done with the buffer when it returns.
 
 - Receive: the MAC DMA writes each frame into one of 8 ring buffers (1536 bytes, one frame each). `poll()` copies it into the wolfIP buffer and returns the descriptor to the MAC.
-- Transmit: `send()` takes frames of up to 1514 bytes, as the MAC appends the 4-byte FCS. It copies each frame into one of 4 ring buffers, pads it to 60 bytes when short, and returns while the MAC sends it in the background. When all 4 are in use, `send()` polls until the oldest has gone out, for at most 5 ms.
+- Transmit: `send()` takes frames of up to 1514 bytes, as the MAC appends the 4-byte FCS. It copies each frame into one of 4 ring buffers, pads it to 60 bytes when short, and returns while the MAC sends it in the background. When all 4 are in use, `send()` returns `-WOLFIP_EAGAIN` at once and wolfIP retries: a queued TCP segment stays queued, and a refused ACK is sent again.
 
 ## Memory
 

@@ -1,0 +1,53 @@
+name: MCXE247 ENET Build
+
+on:
+  push:
+    branches: [ 'master', 'main', 'release/**' ]
+  pull_request:
+    branches: [ '*' ]
+
+jobs:
+  mcxe247_enet_build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: polled
+            defs: -DNXP_MCXE_ENET_IRQ=0
+            irq: 0
+          - name: irq-stats
+            defs: -DNXP_MCXE_ENET_IRQ=1 -DNXP_MCXE_ENET_STATS=1
+            irq: 1
+    name: Cortex-M4 ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Compile the driver and wolfIP core
+        run: |
+          set -euo pipefail
+          CFLAGS="-mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Os -std=gnu99 \
+            -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+            -I. -Isrc/port/nxp_mcxe_enet -Isrc/port ${{ matrix.defs }}"
+          arm-none-eabi-gcc $CFLAGS -c src/port/nxp_mcxe_enet/nxp_mcxe_enet.c \
+            -o nxp_mcxe_enet.o
+          arm-none-eabi-gcc $CFLAGS -c src/wolfip.c -o wolfip.o
+          arm-none-eabi-size nxp_mcxe_enet.o wolfip.o
+
+      - name: Check the interrupt handler matches the mode
+        run: |
+          set -euo pipefail
+          if arm-none-eabi-nm nxp_mcxe_enet.o | grep -q ' T nxp_mcxe_enet_irq_handler$'; then
+            has=1
+          else
+            has=0
+          fi
+          test "$has" = "${{ matrix.irq }}"

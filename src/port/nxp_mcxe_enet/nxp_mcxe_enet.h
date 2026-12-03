@@ -39,7 +39,7 @@
  * poll() returns at once when there are none. The application must route
  * ENET interrupts 74 (receive) and 75 (error) to nxp_mcxe_enet_irq_handler().
  * There is no transmit interrupt: when the transmit ring is full, send()
- * polls until the oldest frame has gone out. 0: polled, no interrupts. */
+ * returns -WOLFIP_EAGAIN and wolfIP retries. 0: polled, no interrupts. */
 #ifndef NXP_MCXE_ENET_IRQ
 #define NXP_MCXE_ENET_IRQ       0
 #endif
@@ -80,6 +80,12 @@
  * for the link. */
 int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
+/* Stop the MAC, its DMA and its interrupts, for example before the core
+ * clock changes (changing it while the ENET runs can underrun its FIFO).
+ * The interface then drops frames sent and receives none, until
+ * nxp_mcxe_enet_init() starts it again. */
+void nxp_mcxe_enet_stop(void);
+
 /* MDIO address of the PHY, or -1 before the PHY was found. */
 int nxp_mcxe_enet_phy_addr(void);
 
@@ -100,18 +106,17 @@ uint32_t nxp_mcxe_enet_bus_errors(void);
 #if NXP_MCXE_ENET_STATS
 /* Driver counters since the last nxp_mcxe_enet_stats_reset(). Cycle counts
  * are core clock cycles; copy_cycles is included in rx_cycles and
- * tx_cycles, tx_wait_cycles in tx_cycles. */
+ * tx_cycles. */
 struct nxp_mcxe_enet_stats {
     uint64_t rx_cycles;         /* poll() calls that returned a frame */
     uint64_t idle_cycles;       /* poll() calls that found no frame */
     uint64_t tx_cycles;         /* send() calls */
-    uint64_t tx_wait_cycles;    /* send() waiting for a free descriptor */
     uint64_t copy_cycles;       /* frame copies, both directions */
     uint64_t rx_bytes;
     uint64_t tx_bytes;
     uint32_t rx_frames;
     uint32_t tx_frames;
-    uint32_t tx_ring_full;      /* send() calls that found the ring full */
+    uint32_t tx_ring_full;      /* send() calls refused: ring full */
     uint32_t core_hz;
 };
 

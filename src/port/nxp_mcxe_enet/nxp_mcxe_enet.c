@@ -63,7 +63,6 @@
 
 #define MDIO_TIMEOUT_US         1000U
 #define ENET_RESET_TIMEOUT_US   1000U
-#define TX_TIMEOUT_US           5000U   /* a maximum frame at 10 Mbit/s */
 #define RX_BD_SNAPSHOT_TRIES    4U
 
 /* Frame buffers. The RM asks for 16-byte alignment, but the enet dma gets
@@ -639,21 +638,6 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     return ret;
 }
 
-/* Wait until the MAC has sent the frame in descriptor bd. This polls rather
- * than sleeping in wfi: the core cycle counter stops while the core sleeps,
- * so a transmitter that never raises its interrupt would never time out. */
-static int tx_wait(const struct enet_bd *bd)
-{
-    uint32_t start = DWT_CYCCNT;
-    uint32_t ticks = us_to_cycles(TX_TIMEOUT_US);
-
-    while ((bd->control & ENET_TXBD_READY) != 0U) {
-        if ((DWT_CYCCNT - start) >= ticks)
-            return -1;
-    }
-    return 0;
-}
-
 static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 {
     uint32_t idx;
@@ -671,21 +655,14 @@ static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     enet_bus_error_check();
     idx = g_tx_idx;
     bd = &g_dma.tx_bd[idx];
-    /* Ring full: wait for the oldest frame rather than fail, since wolfIP
-     * does not retry a dropped ACK */
+    /* Ring full: return at once rather than hold wolfIP_poll() until the
+     * oldest frame is out. wolfIP retries: a queued TCP segment stays
+     * queued, and tcp_send_ack() schedules a retry of a refused ACK. */
     if ((bd->control & ENET_TXBD_READY) != 0U) {
 #if NXP_MCXE_ENET_STATS
-        uint32_t start = DWT_CYCCNT;
-        int rc = tx_wait(bd);
-
-        g_stats.tx_wait_cycles += DWT_CYCCNT - start;
         g_stats.tx_ring_full++;
-        if (rc != 0)
-            return -WOLFIP_EAGAIN;
-#else
-        if (tx_wait(bd) != 0)
-            return -WOLFIP_EAGAIN;
 #endif
+        return -WOLFIP_EAGAIN;
     }
 
     /* wolfIP reuses its buffer when send() returns, so the frame is copied
@@ -754,6 +731,15 @@ void nxp_mcxe_enet_stats_reset(void)
 }
 #endif
 
+void nxp_mcxe_enet_stop(void)
+{
+    if (g_running) {
+        enet_irq_disable();
+        ENET_ECR = 0U;      /* stops the MAC and its DMA */
+        g_running = 0;
+    }
+}
+
 int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
 {
     static const uint8_t default_mac[6] = NXP_MCXE_ENET_MAC;
@@ -772,11 +758,7 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     DEMCR |= DEMCR_TRCENA;
     DWT_CTRL |= DWT_CTRL_CYCCNTENA;
 
-    if (g_running) {
-        enet_irq_disable();
-        ENET_ECR = 0U;
-        g_running = 0;
-    }
+    nxp_mcxe_enet_stop();
     g_phy_addr = -1;
     g_mdio_failed = 0;
 
