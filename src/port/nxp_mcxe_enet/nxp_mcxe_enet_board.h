@@ -8,7 +8,10 @@
  * Every value here can be overridden from CFLAGS or from a header included
  * first, so the same driver serves other MCX E24x boards. The PHY needs no
  * entry: the driver finds it on the MDIO bus and brings it up with the
- * clause-22 registers every PHY has (common/nxp_phy.h).
+ * clause-22 registers every PHY has (common/nxp_phy.h). Only against a link
+ * partner that does not auto-negotiate does it read a PHY-specific register,
+ * on a Microchip LAN8710/8720/8740/8741/8742; other PHYs then get
+ * 100 Mbit/s half duplex.
  *
  * Copyright (C) 2026 wolfSSL Inc.
  *

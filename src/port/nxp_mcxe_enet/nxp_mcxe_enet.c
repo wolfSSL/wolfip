@@ -1,16 +1,13 @@
 /* nxp_mcxe_enet.c
  *
  * NXP MCX E247 ethernet driver for wolfIP. Standalone: it programs the ENET
- * MAC, the PHY (clause 22, over MDIO) and the eDMA directly and needs no
+ * MAC and the PHY (clause 22, over MDIO) directly and needs no
  * vendor SDK. Board parameters are in nxp_mcxe_enet_board.h.
  *
  * Build options (see nxp_mcxe_enet.h):
  *   NXP_MCXE_ENET_IRQ          0: polled. 1: receive interrupt. The
  *                              application routes ENET IRQs 74 (receive) and
  *                              75 (error) to nxp_mcxe_enet_irq_handler().
- *   NXP_MCXE_ENET_EDMA         copy frames between the descriptor rings and
- *                              wolfIP buffers with an eDMA channel instead
- *                              of memcpy.
  *   NXP_MCXE_ENET_STATS        count frames and core cycles spent in the
  *                              driver, read with nxp_mcxe_enet_stats_get().
  *   NXP_MCXE_ENET_SYSMPU       give the ENET bus master access to the
@@ -42,6 +39,12 @@
 #include "nxp_mcxe_enet.h"
 #include "nxp_mcxe_enet_regs.h"
 
+#if NXP_MCXE_ENET_SYSMPU && (NXP_MCXE_ENET_SYSMPU_RGD < 1 || \
+    NXP_MCXE_ENET_SYSMPU_RGD >= SYSMPU_RGD_NUM)
+/* 0 is the background region */
+#error "NXP_MCXE_ENET_SYSMPU_RGD must be 1 to SYSMPU_RGD_NUM - 1"
+#endif
+
 #define ENET_RX_BD_NUM          8U
 #define ENET_TX_BD_NUM          4U
 /* Receive buffer size: a multiple of 16 that holds a maximum frame, so
@@ -60,7 +63,6 @@
 
 #define MDIO_TIMEOUT_US         1000U
 #define ENET_RESET_TIMEOUT_US   1000U
-#define EDMA_TIMEOUT_US         1000U
 #define TX_TIMEOUT_US           5000U   /* a maximum frame at 10 Mbit/s */
 
 /* Frame buffers. The RM asks for 16-byte alignment, but the enet dma gets
@@ -82,9 +84,8 @@ struct enet_bd {
 
 /* Everything the ENET bus master reads or writes, in one block so a single
  * system MPU region covers it. The buffers come first and keep the 64-byte
- * alignment; the descriptors after them are 16-byte aligned. The eDMA reads
- * and writes it too. It must be in memory outside the code cache
- * (SRAM_U). */
+ * alignment; the descriptors after them are 16-byte aligned. It must be in
+ * memory outside the code cache (SRAM_U). */
 struct enet_dma_mem {
     uint8_t rx_buf[ENET_RX_BD_NUM][ENET_BUF_SIZE];
     uint8_t tx_buf[ENET_TX_BD_NUM][ENET_BUF_SIZE];
@@ -96,12 +97,15 @@ static struct enet_dma_mem g_dma;
 
 static uint32_t g_rx_idx;
 static uint32_t g_tx_idx;
-static uint32_t g_core_hz;
 static int g_running;
 static int g_phy_addr = -1;
+static uint8_t g_mac[6];
+static int g_speed100;
+static int g_full;
 
 #if NXP_MCXE_ENET_IRQ
 static volatile uint32_t g_rx_pending;
+static volatile uint32_t g_bus_error_pending;
 #endif
 static volatile uint32_t g_bus_errors;
 #if NXP_MCXE_ENET_STATS
@@ -119,7 +123,8 @@ static uint32_t core_clock_hz(void)
             src = NXP_MCXE_ENET_SOSC_HZ;
             break;
         case SCG_SCS_SIRC:
-            src = 8000000U;
+            src = ((SCG_SIRCCFG & SCG_SIRCCFG_RANGE) != 0U) ?
+                  8000000U : 2000000U;
             break;
         case SCG_SCS_SPLL:
             cfg = SCG_SPLLCFG;
@@ -134,10 +139,15 @@ static uint32_t core_clock_hz(void)
     return src / (SCG_CSR_DIVCORE(csr) + 1U);
 }
 
-/* Core cycles in us microseconds. */
+/* Core cycles in us microseconds (up to about 38 s at 112 MHz), at the
+ * clock the core runs now: the application may change it after init.
+ * Whole milliseconds and the rest are scaled apart, so the product stays
+ * within 32 bits. */
 static uint32_t us_to_cycles(uint32_t us)
 {
-    return us * (g_core_hz / 1000000U);
+    uint32_t khz = core_clock_hz() / 1000U;
+
+    return (us / 1000U) * khz + ((us % 1000U) * khz) / 1000U;
 }
 
 static void delay_us(uint32_t us)
@@ -162,10 +172,32 @@ static int mdio_wait(void)
     return 0;
 }
 
+/* MDC = core clock / (2 * (MII_SPEED + 1)) <= 2.5 MHz, MDIO hold time
+ * >= 10 ns. Set from the clock the core runs now, before each transfer:
+ * the application may change the clock after init. MII_SPEED is at least 1
+ * (0 turns MDC off). */
+static void mdio_clock_set(void)
+{
+    uint32_t hz = core_clock_hz();
+    uint32_t mii_speed;
+    uint32_t hold;
+    uint32_t mscr;
+
+    mii_speed = (hz + 2U * ENET_MDC_HZ - 1U) / (2U * ENET_MDC_HZ) - 1U;
+    if (mii_speed < 1U)
+        mii_speed = 1U;
+    hold = (10U + 1000000000U / hz - 1U) / (1000000000U / hz);
+    mscr = ENET_MSCR_MII_SPEED(mii_speed) |
+           ENET_MSCR_HOLDTIME(hold > 0U ? hold - 1U : 0U);
+    if (ENET_MSCR != mscr)
+        ENET_MSCR = mscr;
+}
+
 static int mdio_read(uint8_t phy, uint8_t reg, uint16_t *value)
 {
     int ret;
 
+    mdio_clock_set();
     ENET_EIR = ENET_EIR_MII;
     ENET_MMFR = ENET_MMFR_ST | ENET_MMFR_OP_READ | ENET_MMFR_PA(phy) |
                 ENET_MMFR_RA(reg) | ENET_MMFR_TA;
@@ -177,14 +209,16 @@ static int mdio_read(uint8_t phy, uint8_t reg, uint16_t *value)
 
 static int mdio_write(uint8_t phy, uint8_t reg, uint16_t value)
 {
+    mdio_clock_set();
     ENET_EIR = ENET_EIR_MII;
     ENET_MMFR = ENET_MMFR_ST | ENET_MMFR_OP_WRITE | ENET_MMFR_PA(phy) |
                 ENET_MMFR_RA(reg) | ENET_MMFR_TA | value;
     return mdio_wait();
 }
 
-/* MDIO accessors for nxp_phy.h. A failed read returns 0xFFFF, which reads as
- * "no PHY" and keeps a reset or auto-negotiation wait polling. */
+/* MDIO accessors for nxp_phy.h. A failed read returns 0xFFFF: "no PHY" to
+ * nxp_phy_detect(), "still resetting" to the reset wait, but "complete" to
+ * the auto-negotiation wait, so phy_wait_link() checks the link itself. */
 static uint16_t phy_read(uint32_t phy, uint32_t reg)
 {
     uint16_t value = 0xFFFFU;
@@ -205,141 +239,68 @@ static int phy_write(uint32_t phy, uint32_t reg, uint16_t value)
 #define NXP_PHY_HELPERS
 #define NXP_MDIO_READ           phy_read
 #define NXP_MDIO_WRITE          phy_write
+#ifndef MDIO_TIMEOUT
 #define MDIO_TIMEOUT            90000U
+#endif
 #include "../common/nxp_phy.h"
 
 #define PHY_ANLPAR              0x05U
 #define ANAR_100FD              0x0100U
 #define ANAR_100HD              0x0080U
 #define ANAR_10FD               0x0040U
+#define ANAR_10HD               0x0020U
+#define ANAR_SPEEDS             (ANAR_100FD | ANAR_100HD | ANAR_10FD | \
+                                 ANAR_10HD)
 
-#if NXP_MCXE_ENET_EDMA
-static uint16_t edma_size(uintptr_t addr, uint32_t *bytes)
+/* Microchip LAN87xx with the special control/status register holding the
+ * speed the PHY resolved: ID1 is the OUI, ID2 bits 15:4 the OUI rest and the
+ * model (bits 3:0 the revision) */
+#define PHY_ID1_MICROCHIP       0x0007U
+#define PHY_ID2_MODEL_MASK      0xFFF0U
+#define PHY_ID2_LAN8710_8720    0xC0F0U
+#define PHY_ID2_LAN8740         0xC110U
+#define PHY_ID2_LAN8741         0xC120U
+#define PHY_ID2_LAN8742         0xC130U
+#define PHY_LAN87XX_PSCSR       0x1FU
+#define PSCSR_SPEED_MASK        0x001CU
+#define PSCSR_SPEED_100         0x0008U
+#define PSCSR_FULL              0x0010U
+
+/* Speed and duplex when the link partner advertised nothing in common:
+ * it does not auto-negotiate, and the PHY linked by parallel detection,
+ * which finds the speed only and leaves ANLPAR without it. A LAN87xx
+ * reports what it resolved; for another PHY assume 100 Mbit/s, and half
+ * duplex as IEEE 802.3 parallel detection does. */
+static void phy_parallel_detect(uint8_t phy, int *speed100, int *full)
 {
-    if ((addr & 3U) == 0U) {
-        *bytes = 4U;
-        return DMA_SIZE_32BIT;
+    uint16_t id1;
+    uint16_t id2;
+    uint16_t pscsr;
+
+    *speed100 = 1;
+    *full = 0;
+    if (mdio_read(phy, PHY_ID1, &id1) == 0 &&
+            mdio_read(phy, PHY_ID2, &id2) == 0 &&
+            id1 == PHY_ID1_MICROCHIP &&
+            ((id2 & PHY_ID2_MODEL_MASK) == PHY_ID2_LAN8710_8720 ||
+             (id2 & PHY_ID2_MODEL_MASK) == PHY_ID2_LAN8740 ||
+             (id2 & PHY_ID2_MODEL_MASK) == PHY_ID2_LAN8741 ||
+             (id2 & PHY_ID2_MODEL_MASK) == PHY_ID2_LAN8742) &&
+            mdio_read(phy, PHY_LAN87XX_PSCSR, &pscsr) == 0 &&
+            (pscsr & PSCSR_SPEED_MASK) != 0U) {
+        *speed100 = ((pscsr & PSCSR_SPEED_100) != 0U);
+        *full = ((pscsr & PSCSR_FULL) != 0U);
     }
-    if ((addr & 1U) == 0U) {
-        *bytes = 2U;
-        return DMA_SIZE_16BIT;
-    }
-    *bytes = 1U;
-    return DMA_SIZE_8BIT;
 }
 
-/* Make sure the channel is idle after a timeout, before its buffers change
- * hands. The controller may be shared with the application, so nothing here
- * aborts a transfer: CR.CX and CR.ECX cancel whichever channel is executing,
- * which can be another one by the time the write lands. Instead CR.HALT
- * stops the controller from starting channels, while the one executing
- * runs to its end. A running copy then finishes by itself (one minor loop
- * of at most a frame), and a copy that has not started is withdrawn by
- * clearing START, which the halted controller can no longer act on. Other
- * channels are delayed for that time, not cancelled. HALT is cleared again
- * only if it was clear before (CR.HOE also sets it on an error).
- *
- * This waits for as long as the channel takes to stop. The receive copy
- * writes into the caller's buffer, which wolfIP keeps on the stack, so
- * returning while the channel may still write it would corrupt memory that
- * no later check can protect. A channel that never ends is a hardware fault:
- * the driver stops here, for the watchdog to catch. */
-static void edma_stop(uint32_t ch)
-{
-    uint32_t halted = DMA_CR & DMA_CR_HALT;
-    uint16_t csr;
-
-    if (halted == 0U)
-        DMA_CR |= DMA_CR_HALT;
-    __asm__ volatile ("dsb" ::: "memory");
-    /* Until neither started nor running: a copy the controller took just
-     * before HALT counts as running, and is waited for */
-    for (;;) {
-        csr = DMA_TCD_CSR(ch);
-        if ((csr & DMA_CSR_ACTIVE) == 0U) {
-            if ((csr & DMA_CSR_START) == 0U)
-                break;
-            DMA_TCD_CSR(ch) = 0U;
-        }
-    }
-    __asm__ volatile ("dsb" ::: "memory");
-    if (halted == 0U)
-        DMA_CR &= ~DMA_CR_HALT;
-}
-
-/* Copy with the eDMA channel and wait for it. Each side uses the widest
- * access its alignment allows. Copies the bytes past the last whole word with
- * the CPU. Returns 0, or -1 on a transfer error or timeout, with the channel
- * stopped (nothing is known about the destination, which may be copied
- * again). */
-static int edma_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
-{
-    const uint32_t ch = NXP_MCXE_ENET_EDMA_CH;
-    uint32_t sbytes;
-    uint32_t dbytes;
-    uint32_t body = len & ~3U;
-    uint32_t start;
-    uint32_t ticks;
-    uint16_t ssize = edma_size((uintptr_t)src, &sbytes);
-    uint16_t dsize = edma_size((uintptr_t)dst, &dbytes);
-    int ret = 0;
-
-    if (body > 0U) {
-        DMA_CDNE = (uint8_t)ch;
-        DMA_TCD_SADDR(ch) = (uint32_t)(uintptr_t)src;
-        DMA_TCD_SOFF(ch) = (uint16_t)sbytes;
-        DMA_TCD_ATTR(ch) = (uint16_t)(DMA_ATTR_SSIZE(ssize) |
-                                      DMA_ATTR_DSIZE(dsize));
-        DMA_TCD_NBYTES(ch) = body;
-        DMA_TCD_SLAST(ch) = 0U;
-        DMA_TCD_DADDR(ch) = (uint32_t)(uintptr_t)dst;
-        DMA_TCD_DOFF(ch) = (uint16_t)dbytes;
-        DMA_TCD_CITER(ch) = 1U;
-        DMA_TCD_DLASTSGA(ch) = 0U;
-        DMA_TCD_BITER(ch) = 1U;
-        __asm__ volatile ("dsb" ::: "memory");
-        DMA_TCD_CSR(ch) = DMA_CSR_START;
-
-        start = DWT_CYCCNT;
-        ticks = us_to_cycles(EDMA_TIMEOUT_US);
-        while ((DMA_TCD_CSR(ch) & DMA_CSR_DONE) == 0U) {
-            if ((DMA_ERR & (1UL << ch)) != 0U ||
-                    (DWT_CYCCNT - start) >= ticks) {
-                ret = -1;
-                break;
-            }
-        }
-        if (ret != 0)
-            edma_stop(ch);
-        if ((DMA_ERR & (1UL << ch)) != 0U) {
-            DMA_CERR = (uint8_t)ch;
-            ret = -1;
-        }
-        DMA_CDNE = (uint8_t)ch;
-        __asm__ volatile ("dmb" ::: "memory");
-    }
-    if (ret == 0 && body < len)
-        memcpy(dst + body, src + body, len - body);
-    return ret;
-}
-#endif
-
-/* Copy a frame between a ring buffer and a wolfIP buffer: with the eDMA
- * when enabled and the frame is long enough, else (or when the eDMA copy
- * fails) with memcpy. */
+/* Copy a frame between a ring buffer and a wolfIP buffer */
 static void frame_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
-    int ret = 1;
 #if NXP_MCXE_ENET_STATS
     uint32_t start = DWT_CYCCNT;
 #endif
 
-#if NXP_MCXE_ENET_EDMA
-    if (len >= NXP_MCXE_ENET_EDMA_MIN)
-        ret = edma_copy(dst, src, len);
-#endif
-    if (ret != 0)
-        memcpy(dst, src, len);
+    memcpy(dst, src, len);
 #if NXP_MCXE_ENET_STATS
     g_stats.copy_cycles += DWT_CYCCNT - start;
 #endif
@@ -439,8 +400,10 @@ void nxp_mcxe_enet_irq_handler(void)
     ENET_EIR = eir;
     if ((eir & ENET_EIR_RXF) != 0U)
         g_rx_pending = 1U;
-    if ((eir & ENET_EIR_EBERR) != 0U)
+    if ((eir & ENET_EIR_EBERR) != 0U) {
         g_bus_errors++;
+        g_bus_error_pending = 1U;
+    }
     __asm__ volatile ("dsb" ::: "memory");
 }
 #endif
@@ -464,11 +427,16 @@ static int phy_wait_link(uint8_t phy, int *speed100, int *full)
                 mdio_read(phy, PHY_ANAR, &anar) == 0 &&
                 mdio_read(phy, PHY_ANLPAR, &anlpar) == 0) {
             common = (uint16_t)(anar & anlpar);
-            *speed100 = ((common & (ANAR_100FD | ANAR_100HD)) != 0U);
-            if (*speed100)
-                *full = ((common & ANAR_100FD) != 0U);
-            else
-                *full = ((common & ANAR_10FD) != 0U);
+            if ((common & ANAR_SPEEDS) == 0U) {
+                phy_parallel_detect(phy, speed100, full);
+            }
+            else {
+                *speed100 = ((common & (ANAR_100FD | ANAR_100HD)) != 0U);
+                if (*speed100)
+                    *full = ((common & ANAR_100FD) != 0U);
+                else
+                    *full = ((common & ANAR_10FD) != 0U);
+            }
             return 0;
         }
         delay_us(PHY_LINK_POLL_US);
@@ -546,6 +514,34 @@ static void rx_release(uint16_t control)
     ENET_RDAR = ENET_RDAR_RDAR;
 }
 
+/* A bus error clears ECR[ETHEREN] and stops the MAC. Restart it with fresh
+ * rings, dropping the frames in them, so the interface does not stay dead. */
+static void enet_bus_error_check(void)
+{
+    uint32_t err;
+
+#if NXP_MCXE_ENET_IRQ
+    /* Clear only a flag that was set: one the handler sets between the
+     * read and the clear would be lost, and the stopped MAC raises no
+     * more interrupts. One set after the read leads to the restart below
+     * anyway. */
+    err = g_bus_error_pending;
+    if (err != 0U)
+        g_bus_error_pending = 0U;
+#else
+    err = ENET_EIR & ENET_EIR_EBERR;
+    if (err != 0U) {
+        ENET_EIR = ENET_EIR_EBERR;
+        g_bus_errors++;
+    }
+#endif
+    if (err != 0U) {
+        enet_irq_disable();
+        ENET_ECR = 0U;  /* also resets the MAC's descriptor pointers */
+        enet_mac_start(g_mac, g_speed100, g_full);
+    }
+}
+
 static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 {
     struct enet_bd *bd;
@@ -555,14 +551,13 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     int ret = 0;
     (void)dev;
 
+    /* Stopped by a failed re-init */
+    if (!g_running)
+        return 0;
+    enet_bus_error_check();
 #if NXP_MCXE_ENET_IRQ
     if (g_rx_pending == 0U)
         return 0;
-#else
-    if ((ENET_EIR & ENET_EIR_EBERR) != 0U) {
-        ENET_EIR = ENET_EIR_EBERR;
-        g_bus_errors++;
-    }
 #endif
     /* Skip errored frames (FIFO overruns, CRC errors) and look at the next
      * descriptor. wolfIP takes 0 as "ring empty", so returning 0 for a bad
@@ -617,14 +612,21 @@ static int tx_wait(const struct enet_bd *bd)
 
 static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 {
-    uint32_t idx = g_tx_idx;
-    struct enet_bd *bd = &g_dma.tx_bd[idx];
+    uint32_t idx;
+    struct enet_bd *bd;
     const uint8_t *data = (const uint8_t *)frame;
     uint32_t tx_len = len;
     (void)dev;
 
     if (frame == NULL || len == 0U || len > ENET_MAX_TX_LEN)
         return -1;
+    /* Stopped by a failed re-init: drop at once rather than wait out the
+     * TX timeout on a MAC that does not run */
+    if (!g_running)
+        return -1;
+    enet_bus_error_check();
+    idx = g_tx_idx;
+    bd = &g_dma.tx_bd[idx];
     /* Ring full: wait for the oldest frame rather than fail, since wolfIP
      * does not retry a dropped ACK */
     if ((bd->control & ENET_TXBD_READY) != 0U) {
@@ -698,7 +700,7 @@ void nxp_mcxe_enet_stats_get(struct nxp_mcxe_enet_stats *st)
 {
     if (st != NULL) {
         memcpy(st, &g_stats, sizeof(*st));
-        st->core_hz = g_core_hz;
+        st->core_hz = core_clock_hz();
     }
 }
 
@@ -716,15 +718,13 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     int full = 0;
     int ret;
     uint32_t start;
-    uint32_t mii_speed;
-    uint32_t hold;
+    uint32_t ticks;
 
     if (ll == NULL)
         return -1;
     if (mac == NULL)
         mac = default_mac;
 
-    g_core_hz = core_clock_hz();
     DEMCR |= DEMCR_TRCENA;
     DWT_CTRL |= DWT_CTRL_CYCCNTENA;
 
@@ -735,9 +735,6 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     }
     g_phy_addr = -1;
 
-#if NXP_MCXE_ENET_EDMA
-    SIM_PLATCGC |= SIM_PLATCGC_CGCDMA;
-#endif
 #if NXP_MCXE_ENET_SYSMPU
     enet_mpu_init();
 #endif
@@ -747,33 +744,34 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
 
     /* Reset the MAC; it clears itself in a few clocks */
     ENET_ECR = ENET_ECR_RESET;
+    ticks = us_to_cycles(ENET_RESET_TIMEOUT_US);
     start = DWT_CYCCNT;
     while ((ENET_ECR & ENET_ECR_RESET) != 0U) {
-        if ((DWT_CYCCNT - start) >= us_to_cycles(ENET_RESET_TIMEOUT_US))
+        if ((DWT_CYCCNT - start) >= ticks)
             return -4;
     }
     enet_irq_disable();
 
-    /* MDC = core clock / (2 * (MII_SPEED + 1)) <= 2.5 MHz, MDIO hold
-     * time >= 10 ns */
-    mii_speed = (g_core_hz + 2U * ENET_MDC_HZ - 1U) / (2U * ENET_MDC_HZ) - 1U;
-    hold = (10U + 1000000000U / g_core_hz - 1U) / (1000000000U / g_core_hz);
-    ENET_MSCR = ENET_MSCR_MII_SPEED(mii_speed) |
-                ENET_MSCR_HOLDTIME(hold > 0U ? hold - 1U : 0U);
-
     phy = nxp_phy_detect(NXP_MCXE_ENET_PHY_ADDR);
     if (phy < 0)
         return -2;
+    /* Found: its registers stay readable even if its setup fails */
+    g_phy_addr = (int)phy;
     ret = nxp_phy_init((uint32_t)phy);
     if (ret < 0)
         return -2;
-    g_phy_addr = (int)phy;
     /* nxp_phy_init() returns 1 when auto-negotiation has not finished yet:
      * keep waiting for it, and for the link, in phy_wait_link() */
     if (phy_wait_link((uint8_t)phy, &speed100, &full) != 0)
         return -3;
 
-    enet_mac_start(mac, speed100, full);
+    memcpy(g_mac, mac, sizeof(g_mac));
+    g_speed100 = speed100;
+    g_full = full;
+#if NXP_MCXE_ENET_IRQ
+    g_bus_error_pending = 0U;
+#endif
+    enet_mac_start(g_mac, g_speed100, g_full);
     g_running = 1;
 
     memcpy(ll->mac, mac, 6);

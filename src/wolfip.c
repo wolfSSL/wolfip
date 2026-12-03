@@ -249,6 +249,9 @@ struct wolfIP_icmp_packet;
 #ifndef WOLFIP_POLL_BUDGET
 #define WOLFIP_POLL_BUDGET 128
 #endif
+#if WOLFIP_POLL_BUDGET < 1
+#error "WOLFIP_POLL_BUDGET must be at least 1"
+#endif
 
 /* Macros */
 #define IS_IP_BCAST(ip) ((ip) == 0xFFFFFFFFU)

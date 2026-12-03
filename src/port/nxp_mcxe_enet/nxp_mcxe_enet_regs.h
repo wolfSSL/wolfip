@@ -1,7 +1,7 @@
 /* nxp_mcxe_enet_regs.h
  *
  * Register definitions used by the NXP MCX E247 ethernet driver: ENET MAC,
- * eDMA, clock gating, pin muxing, SCG and the Cortex-M4 NVIC and DWT.
+ * clock gating, system MPU, pin muxing, SCG and the Cortex-M4 NVIC and DWT.
  * Offsets and bits are from the MCXE24x Reference Manual (MCXE24XRM).
  *
  * Copyright (C) 2026 wolfSSL Inc.
@@ -28,7 +28,6 @@
 #include <stdint.h>
 
 #define MCXE_REG32(addr)        (*(volatile uint32_t *)(addr))
-#define MCXE_REG16(addr)        (*(volatile uint16_t *)(addr))
 #define MCXE_REG8(addr)         (*(volatile uint8_t *)(addr))
 
 /* ENET MAC */
@@ -114,10 +113,7 @@
 #define ENET_RX_IRQN            74U
 #define ENET_ERR_IRQN           75U
 
-/* SIM, PCC: clock gating */
-#define SIM_PLATCGC             MCXE_REG32(0x40048040UL)
-#define SIM_PLATCGC_CGCDMA      (1UL << 2)
-
+/* PCC: clock gating */
 #define PCC_BASE                0x40065000UL
 #define PCC_PORT(n)             MCXE_REG32(PCC_BASE + 0x124UL + 4UL * (n))
 #define PCC_ENET                MCXE_REG32(PCC_BASE + 0x1E4UL)
@@ -152,6 +148,8 @@
 /* SCG: core clock source and dividers */
 #define SCG_CSR                 MCXE_REG32(0x40064010UL)
 #define SCG_SPLLCFG             MCXE_REG32(0x40064608UL)
+#define SCG_SIRCCFG             MCXE_REG32(0x40064208UL)
+#define SCG_SIRCCFG_RANGE       (1UL << 0)      /* 1: 8 MHz, 0: 2 MHz */
 #define SCG_CSR_SCS(v)          (((v) >> 24) & 0xFUL)
 #define SCG_CSR_DIVCORE(v)      (((v) >> 16) & 0xFUL)
 #define SCG_SCS_SOSC            1UL
@@ -160,35 +158,6 @@
 #define SCG_SCS_SPLL            6UL
 #define SCG_SPLLCFG_PREDIV(v)   (((v) >> 8) & 0x7UL)
 #define SCG_SPLLCFG_MULT(v)     (((v) >> 16) & 0x1FUL)
-
-/* eDMA */
-#define DMA_BASE                0x40008000UL
-#define DMA_CR                  MCXE_REG32(DMA_BASE + 0x000UL)
-#define DMA_CR_HALT             (1UL << 5)      /* start no new channel */
-#define DMA_ES                  MCXE_REG32(DMA_BASE + 0x004UL)
-#define DMA_CDNE                MCXE_REG8(DMA_BASE + 0x01CUL)
-#define DMA_CERR                MCXE_REG8(DMA_BASE + 0x01EUL)
-#define DMA_ERR                 MCXE_REG32(DMA_BASE + 0x02CUL)
-#define DMA_TCD(ch)             (DMA_BASE + 0x1000UL + 0x20UL * (uint32_t)(ch))
-#define DMA_TCD_SADDR(ch)       MCXE_REG32(DMA_TCD(ch) + 0x00UL)
-#define DMA_TCD_SOFF(ch)        MCXE_REG16(DMA_TCD(ch) + 0x04UL)
-#define DMA_TCD_ATTR(ch)        MCXE_REG16(DMA_TCD(ch) + 0x06UL)
-#define DMA_TCD_NBYTES(ch)      MCXE_REG32(DMA_TCD(ch) + 0x08UL)
-#define DMA_TCD_SLAST(ch)       MCXE_REG32(DMA_TCD(ch) + 0x0CUL)
-#define DMA_TCD_DADDR(ch)       MCXE_REG32(DMA_TCD(ch) + 0x10UL)
-#define DMA_TCD_DOFF(ch)        MCXE_REG16(DMA_TCD(ch) + 0x14UL)
-#define DMA_TCD_CITER(ch)       MCXE_REG16(DMA_TCD(ch) + 0x16UL)
-#define DMA_TCD_DLASTSGA(ch)    MCXE_REG32(DMA_TCD(ch) + 0x18UL)
-#define DMA_TCD_CSR(ch)         MCXE_REG16(DMA_TCD(ch) + 0x1CUL)
-#define DMA_TCD_BITER(ch)       MCXE_REG16(DMA_TCD(ch) + 0x1EUL)
-#define DMA_ATTR_SSIZE(x)       ((uint16_t)(((x) & 0x7U) << 8))
-#define DMA_ATTR_DSIZE(x)       ((uint16_t)((x) & 0x7U))
-#define DMA_SIZE_8BIT           0U
-#define DMA_SIZE_16BIT          1U
-#define DMA_SIZE_32BIT          2U
-#define DMA_CSR_START           0x0001U
-#define DMA_CSR_ACTIVE          0x0040U
-#define DMA_CSR_DONE            0x0080U
 
 /* Cortex-M4 NVIC and DWT */
 #define NVIC_ISER(n)            MCXE_REG32(0xE000E100UL + 4UL * (uint32_t)(n))

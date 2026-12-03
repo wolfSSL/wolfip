@@ -1,6 +1,6 @@
 # wolfIP NXP MCX E247 port
 
-Ethernet driver for the NXP MCX E247: it programs the ENET MAC, the PHY (over MDIO, with the clause-22 registers every PHY has) and, optionally, an eDMA channel. It can be polled or interrupt driven.
+Ethernet driver for the NXP MCX E247: it programs the ENET MAC and the PHY (over MDIO, with the clause-22 registers every PHY has). It can be polled or interrupt driven.
 
 It is consumed by the wolfBoot test-app, which links wolfIP core, this driver and the TFTP client. See the NXP MCXE247 section of the wolfBoot `docs/Targets.md` for the build.
 
@@ -9,14 +9,14 @@ It is consumed by the wolfBoot test-app, which links wolfIP core, this driver an
 - `nxp_mcxe_enet.h` - public API and build options.
 - `nxp_mcxe_enet_board.h` - board parameters: pin muxing, PHY reset pin, PHY address, oscillator frequency.
 - `nxp_mcxe_enet.c` - pin setup, PHY bring-up (through `../common/nxp_phy.h`) and link wait, MAC start, descriptor rings, wolfIP poll/send callbacks, interrupt handler.
-- `nxp_mcxe_enet_regs.h` - the ENET, eDMA, system MPU, clock-gate, pin, SCG, NVIC and DWT registers the driver uses (from the MCXE24x Reference Manual).
+- `nxp_mcxe_enet_regs.h` - the ENET, system MPU, clock-gate, pin, SCG, NVIC and DWT registers the driver uses (from the MCXE24x Reference Manual).
 - `config.h` - wolfIP compile-time configuration for this port.
 
 ## Board
 
 `nxp_mcxe_enet_board.h` holds everything that depends on the board. Its defaults target the FRDM-MCXE247: RMII to a LAN8741A-EN PHY at MDIO address 0, 50 MHz RMII reference clock on PTD11 from the board oscillator, and PHY reset on PTC3. Each value can be overridden from CFLAGS or a header included first.
 
-The driver does not depend on the PHY model: it finds the PHY on the MDIO bus, resets it and runs auto-negotiation with the shared NXP helper `../common/nxp_phy.h`, and reads the negotiated speed and duplex from the standard advertisement registers.
+The driver finds the PHY on the MDIO bus, resets it and runs auto-negotiation with the shared NXP helper `../common/nxp_phy.h`, and reads the negotiated speed and duplex from the standard advertisement registers, so it works with any clause-22 PHY. The one exception is a link partner that does not auto-negotiate: the PHY then links by parallel detection, which leaves the partner's abilities empty. A Microchip LAN8710, LAN8720, LAN8740, LAN8741 (on the FRDM-MCXE247) or LAN8742 reports the speed and duplex it resolved in its register 31, which the driver reads; for other PHYs it assumes 100 Mbit/s half duplex, so a partner forced to 10 Mbit/s does not work.
 
 | Define | Default | Notes |
 |---|---|---|
@@ -34,9 +34,6 @@ The driver does not depend on the PHY model: it finds the PHY on the MDIO bus, r
 |---|---|---|
 | `NXP_MCXE_ENET_IRQ` | `0` | `1`: the receive interrupt marks frames waiting, so `poll()` returns at once when there are none. Route ENET IRQs 74 (receive) and 75 (error) to `nxp_mcxe_enet_irq_handler()`; the transmit interrupt (73) is not enabled. |
 | `NXP_MCXE_ENET_IRQ_PRIO` | `0x80` | NVIC priority of the ENET interrupts |
-| `NXP_MCXE_ENET_EDMA` | `1` | copy frames between the descriptor rings and the wolfIP buffers with an eDMA channel instead of `memcpy`. The CPU waits for each copy, and does a failed copy again with `memcpy`. After a timeout the driver makes sure the channel is idle before it hands either buffer back, since the receive copy writes the caller's buffer (on the stack in wolfIP). It does not cancel: `CR.CX` cancels whichever channel is executing, which may belong to the application. It sets `CR.HALT`, so no channel starts, lets a running copy finish, withdraws one that has not started, then clears `HALT` (unless it was already set). Other channels are only delayed. A channel that never ends is a hardware fault and hangs the driver, for the watchdog to catch. |
-| `NXP_MCXE_ENET_EDMA_CH` | `0` | eDMA channel, reserved for the driver |
-| `NXP_MCXE_ENET_EDMA_MIN` | `128` | shorter frames are copied with `memcpy` |
 | `NXP_MCXE_ENET_SYSMPU` | `1` | program a system MPU region descriptor that lets the ENET bus master reach the driver's descriptors and frame buffers, and nothing else. `0`: the application sets up the system MPU. |
 | `NXP_MCXE_ENET_SYSMPU_RGD` | `1` | region descriptor used (1-15), reserved for the driver |
 | `NXP_MCXE_ENET_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying and waiting for a free transmit descriptor; read with `nxp_mcxe_enet_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
@@ -54,8 +51,8 @@ wolfIP hands the driver its own buffers: `poll()` must fill the buffer it is giv
 
 The receive buffers must be 32-byte aligned, although the RM asks for 16: with a buffer at 16 mod 32, a UDP flood at line rate stops the receive DMA until the MAC is reset. The driver aligns the frame buffers to 64 bytes, like most other nxp enet drivers use.
 
-Descriptors and ring buffers, and every wolfIP buffer the MAC or the eDMA reads or writes, must be outside the code cache, e.g. in SRAM_U.
+Descriptors and ring buffers, and every buffer the MAC reads or writes, must be outside the code cache, e.g. in SRAM_U.
 
-The system MPU stays enabled. At reset its region 0 gives the eDMA access to all of memory but gives the ENET none, so the driver adds one region descriptor that lets the ENET read and write its descriptors and frame buffers, which it keeps in one block for this.
+The system MPU stays enabled. At reset its region 0 gives the ENET bus master no access, so the driver adds one region descriptor that lets the ENET read and write its descriptors and frame buffers, which it keeps in one block for this.
 
 An application that uses the ENET interrupts must place its vector table at a 1 KB aligned address.

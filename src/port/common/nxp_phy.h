@@ -48,7 +48,9 @@
 #define BMSR_ANEG_COMPLETE  (1U << 5)
 #define ANAR_DEFAULT        0x01E1U
 /* Polls of the PHY before a reset or auto-negotiation wait gives up. A port
- * may define it first: the time it covers depends on the MDIO clock. */
+ * may define it first: the time it covers depends on the MDIO clock. Most
+ * ports also use it as the busy-wait count of each MDIO transfer, so a
+ * global -DMDIO_TIMEOUT changes that too. */
 #ifndef MDIO_TIMEOUT
 #define MDIO_TIMEOUT        1000000U
 #endif

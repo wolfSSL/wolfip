@@ -49,29 +49,6 @@
 #define NXP_MCXE_ENET_IRQ_PRIO  0x80U
 #endif
 
-/* 1: copy frames between the descriptor rings and the wolfIP buffers with
- * an eDMA channel instead of memcpy. The CPU waits for each copy, because
- * wolfIP needs the data when poll() or send() returns. A copy that fails is
- * done again with memcpy. After a timeout the driver halts the controller's
- * channel starts (CR.HALT), lets a running copy finish or withdraws one not
- * started, and only then hands either buffer back; no transfer of another
- * channel is cancelled. A channel that never ends (a hardware fault) hangs
- * the driver. */
-#ifndef NXP_MCXE_ENET_EDMA
-#define NXP_MCXE_ENET_EDMA      1
-#endif
-
-/* eDMA channel used for the copies; reserved for this driver. */
-#ifndef NXP_MCXE_ENET_EDMA_CH
-#define NXP_MCXE_ENET_EDMA_CH   0U
-#endif
-
-/* Shorter frames are copied with memcpy, which is faster than setting up
- * an eDMA transfer for a few bytes. */
-#ifndef NXP_MCXE_ENET_EDMA_MIN
-#define NXP_MCXE_ENET_EDMA_MIN  128U
-#endif
-
 /* 1: count frames and the core cycles (DWT) spent in the driver, for
  * throughput profiling. Read with nxp_mcxe_enet_stats_get(). */
 #ifndef NXP_MCXE_ENET_STATS
@@ -95,10 +72,12 @@
 /* Reset the PHY, wait for link, start the MAC, and populate ll
  * with the MAC address, interface name and poll/send callbacks. May be
  * called again to restart the interface. Returns 0 when the MAC is running,
- * -2 when no PHY responds, -3 without link, and -4 when the MAC does not
- * come out of reset. Without link the call blocks for up to about 10 s:
- * the PHY bring-up waits up to about 5 s for auto-negotiation, then up to
- * 5 s more for the link. */
+ * -1 when ll is NULL, -2 when no PHY responds or its reset or setup fails,
+ * -3 without link, and -4 when the MAC does not come out of reset. Until
+ * a call succeeds again, the interface drops frames sent and receives
+ * none. Without link the call blocks for up to about 10 s: the PHY
+ * bring-up waits up to about 5 s for auto-negotiation, then up to 5 s more
+ * for the link. */
 int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
 /* MDIO address of the PHY, or -1 before the PHY was found. */
@@ -107,10 +86,14 @@ int nxp_mcxe_enet_phy_addr(void);
 /* MDIO clause-22 read of the PHY (0xFFFF on error). */
 uint16_t nxp_mcxe_enet_phy_read(uint8_t reg);
 
-/* Non-zero when the PHY reports link up. */
+/* Non-zero when the PHY reports link up. A drop that recovered between two
+ * calls is not reported. The MAC keeps the speed and duplex found by
+ * nxp_mcxe_enet_init(): after the link changes, for example to another
+ * switch port, call it again to match the new link. */
 uint32_t nxp_mcxe_enet_link_up(void);
 
-/* ENET DMA bus errors seen since start. */
+/* ENET DMA bus errors seen since start. The next poll() or send() after
+ * one restarts the MAC, dropping the frames in its rings. */
 uint32_t nxp_mcxe_enet_bus_errors(void);
 
 #if NXP_MCXE_ENET_STATS
