@@ -64,6 +64,7 @@
 #define MDIO_TIMEOUT_US         1000U
 #define ENET_RESET_TIMEOUT_US   1000U
 #define TX_TIMEOUT_US           5000U   /* a maximum frame at 10 Mbit/s */
+#define RX_BD_SNAPSHOT_TRIES    4U
 
 /* Frame buffers. The RM asks for 16-byte alignment, but the enet dma gets
  * stuck with receive FIFO overflow (UDP flood at line rate).
@@ -552,10 +553,41 @@ static void enet_bus_error_check(void)
     }
 }
 
+/* Read a receive descriptor as one snapshot: control, then length and
+ * buffer, then control again, retried until the two control reads match
+ * (as ENET_GetRxBdSnapshot() in the MCUXpresso driver), so the fields come
+ * from one DMA state. Returns 0, or -1 when control keeps changing; the
+ * outputs are written only on success. */
+static int rx_bd_snapshot(const struct enet_bd *bd, uint16_t *control,
+                          uint16_t *length, uint32_t *buffer)
+{
+    uint16_t c1, c2, l;
+    uint32_t b;
+    uint32_t tries;
+
+    for (tries = 0; tries < RX_BD_SNAPSHOT_TRIES; tries++) {
+        c1 = bd->control;
+        __asm__ volatile ("dmb" ::: "memory");
+        l = bd->length;
+        b = bd->buffer;
+        __asm__ volatile ("dmb" ::: "memory");
+        c2 = bd->control;
+        if (c1 == c2) {
+            *control = c1;
+            *length = l;
+            *buffer = b;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 {
     struct enet_bd *bd;
     uint16_t control;
+    uint16_t blen;
+    uint32_t buf;
     uint32_t flen;
     uint32_t n;
     int ret = 0;
@@ -576,28 +608,30 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
      * fragment and the ring never drains. */
     for (n = 0; n < ENET_RX_BD_NUM && ret == 0; n++) {
         bd = &g_dma.rx_bd[g_rx_idx];
-        control = bd->control;
+        /* Still changing: look again at the next poll (g_rx_pending stays
+         * set) */
+        if (rx_bd_snapshot(bd, &control, &blen, &buf) != 0)
+            break;
 #if NXP_MCXE_ENET_IRQ
         if ((control & ENET_RXBD_EMPTY) != 0U) {
             /* Ring drained: wait for the next receive interrupt. Look
              * again after clearing, in case a frame landed in between. */
             g_rx_pending = 0U;
             __asm__ volatile ("dmb" ::: "memory");
-            control = bd->control;
-            if ((control & ENET_RXBD_EMPTY) == 0U)
+            if (rx_bd_snapshot(bd, &control, &blen, &buf) != 0 ||
+                    (control & ENET_RXBD_EMPTY) == 0U)
                 g_rx_pending = 1U;
         }
 #endif
         if ((control & ENET_RXBD_EMPTY) != 0U)
             break;
 
-        __asm__ volatile ("dmb" ::: "memory");
-        flen = bd->length;
+        flen = blen;
         if ((control & ENET_RXBD_LAST) != 0U &&
                 (control & ENET_RXBD_ERRORS) == 0U &&
                 flen > 0U && flen <= len && frame != NULL) {
-            frame_copy((uint8_t *)frame,
-                       (const uint8_t *)(uintptr_t)bd->buffer, flen);
+            frame_copy((uint8_t *)frame, (const uint8_t *)(uintptr_t)buf,
+                       flen);
             ret = (int)flen;
         }
         rx_release(control);
