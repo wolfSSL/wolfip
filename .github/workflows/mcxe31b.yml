@@ -1,0 +1,69 @@
+name: MCXE31B EMAC Build
+
+on:
+  push:
+    branches: [ 'master', 'main', 'release/**' ]
+  pull_request:
+    branches: [ '*' ]
+
+jobs:
+  mcxe31b_emac_build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: polled
+            defs: -DNXP_MCXE_EMAC_IRQ=0
+            irq: 0
+          - name: irq-stats
+            defs: -DNXP_MCXE_EMAC_IRQ=1 -DNXP_MCXE_EMAC_STATS=1
+            irq: 1
+          - name: irq-no-osf
+            defs: -DNXP_MCXE_EMAC_IRQ=1 -DNXP_MCXE_EMAC_TX_OSF=0
+            irq: 1
+    name: Cortex-M7 ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Compile the driver and wolfIP core
+        run: |
+          set -euo pipefail
+          # The port directory comes first, as in the wolfBoot test-app, so
+          # wolfip.c includes the port's config.h, not the one at the top
+          CFLAGS="-mcpu=cortex-m7 -mthumb -mfloat-abi=soft -Os -std=gnu99 \
+            -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+            -Isrc/port/nxp_mcxe_emac -I. -Isrc/port ${{ matrix.defs }}"
+          echo "CFLAGS=$CFLAGS" >> "$GITHUB_ENV"
+          arm-none-eabi-gcc $CFLAGS -c src/port/nxp_mcxe_emac/nxp_mcxe_emac.c \
+            -o nxp_mcxe_emac.o
+          arm-none-eabi-gcc $CFLAGS -c src/wolfip.c -o wolfip.o
+          arm-none-eabi-size nxp_mcxe_emac.o wolfip.o
+
+      - name: Check both use the port's config.h
+        run: |
+          set -euo pipefail
+          for src in src/wolfip.c src/port/nxp_mcxe_emac/nxp_mcxe_emac.c; do
+            cfg=$(arm-none-eabi-gcc $CFLAGS -H -fsyntax-only "$src" 2>&1 |
+                  grep -E '^\. (.*/)?config\.h$' | sed 's/^\. //')
+            echo "$src: $cfg"
+            test "$cfg" = "src/port/nxp_mcxe_emac/config.h"
+          done
+
+      - name: Check the interrupt handler matches the mode
+        run: |
+          set -euo pipefail
+          if arm-none-eabi-nm nxp_mcxe_emac.o | grep -q ' T nxp_mcxe_emac_irq_handler$'; then
+            has=1
+          else
+            has=0
+          fi
+          test "$has" = "${{ matrix.irq }}"

@@ -2,7 +2,7 @@
 
 Ethernet driver for the EMAC (Synopsys Ethernet QoS) of NXP MCX E parts: it programs the EMAC, its clock muxes, clock gate and pins, and the LAN8741 PHY (over MDIO). It can be polled or interrupt driven, and needs no vendor SDK. It was written for and tested on the MCX E31B; register addresses, clocks, pins and the IRQ number follow that part. Per the MCX E3 Reference Manual (MCXEP172M160FB0RM, Rev. 5), the EMAC is also in the MCX E327 and E32B (same base address and IRQ 105), and not in the E315, E316 or E317. The driver runs on Cortex-M7_0 and uses its DTCM; the second core of the E327 and E32B is not supported.
 
-It is consumed by the wolfBoot test-app, which links wolfIP core, this driver and the TFTP client. See the NXP MCXE31B section of the wolfBoot `docs/Targets.md` for the build.
+It is consumed by the wolfBoot test-app, which links wolfIP core and this driver. With networking enabled (`ENABLE_WOLFIP=1`) the test-app runs a TCP and UDP throughput server by default; the TFTP client test needs `WOLFBOOT_TEST_TFTP=1`. See [NXP MCXE31B: Network test](https://github.com/wolfSSL/wolfBoot/blob/master/docs/Targets.md#nxp-mcxe31b-network-test) in the wolfBoot `docs/Targets.md` for the build.
 
 ## Files
 
@@ -15,6 +15,8 @@ It is consumed by the wolfBoot test-app, which links wolfIP core, this driver an
 
 Defaults target the FRDM-MCXE31B: RMII to a LAN8741A-EN PHY at MDIO address 0, 50 MHz RMII reference clock on PTD11 from the board oscillator, and PHY reset on PTC3.
 
+The driver supports the Microchip LAN8741 only: `nxp_mcxe_emac_init()` checks the PHY identifier and returns -2 for any other PHY. It reads the speed and duplex the PHY resolved from the LAN8741's special control/status register (31), which also covers a link partner that does not auto-negotiate.
+
 | Signal | Pad | Mux |
 |---|---|---|
 | MDIO | PTB4 | ALT5, IMCR 291 |
@@ -24,7 +26,7 @@ Defaults target the FRDM-MCXE31B: RMII to a LAN8741A-EN PHY at MDIO address 0, 5
 | REF_CLK (50 MHz in) | PTD11 | input, IMCR 296 |
 | PHY reset | PTC3 | GPIO, active low |
 
-The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) and the timestamp clock (mux 9) run from the reference clock pin, divided by 2 (25 MHz) at 100 Mbit/s and by 20 (2.5 MHz) at 10 Mbit/s. `DCM_GPR.DCMRWF1[MAC_CONF_SEL]` selects RMII before the EMAC is reset. The MDIO clock divider follows AIPS_PLAT_CLK, which the driver reads back from MC_CGM and the PLL.
+The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) and the timestamp clock (mux 9) run from the reference clock pin, divided by 2 (25 MHz) at 100 Mbit/s and by 20 (2.5 MHz) at 10 Mbit/s. `DCM_GPR.DCMRWF1[MAC_CONF_SEL]` selects RMII before the EMAC is reset. The MDIO clock divider follows AIPS_PLAT_CLK, which the driver reads back from MC_CGM and the PLL before each MDIO transfer; its timeouts follow the core clock, read the same way, so the application may change the clocks after init. Stop the MAC with `nxp_mcxe_emac_stop()` first, and call `nxp_mcxe_emac_init()` again afterwards.
 
 | Define | Default | Notes |
 |---|---|---|
@@ -43,14 +45,15 @@ The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) and the timestamp cl
 | `NXP_MCXE_EMAC_PBL` | `8` | DMA burst length in beats. |
 | `NXP_MCXE_EMAC_SYSBUS` | `0x1001` | `DMA_SysBus_Mode`: fixed, address-aligned bursts (FB, AAL), slightly faster on transmit than the reset value 0 |
 | `NXP_MCXE_EMAC_TX_OSF` | `1` | transmit DMA operates on the second frame. |
-| `NXP_MCXE_EMAC_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying, and the sends that found the transmit ring full; read with `nxp_mcxe_emac_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
+| `NXP_MCXE_EMAC_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying, and the sends refused because the transmit ring was full; read with `nxp_mcxe_emac_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
 
 ## Data path
 
 wolfIP hands the driver its own buffers: `poll()` must fill the buffer it is given, and `send()` must be done with the buffer when it returns.
 
 - Receive: the DMA writes each frame into one of the receive ring buffers (4 by default, 1536 bytes, one frame each, FCS stripped). `poll()` copies it into the wolfIP buffer and hands the descriptor back to the DMA. Frames with an error status are dropped in the same call, so that `poll()` returns 0 only when the ring is empty.
-- Transmit: `send()` copies each frame into one of the transmit ring buffers (8 by default) and returns while the MAC sends it in the background; the MAC pads short frames and appends the FCS. When all are in use, `send()` returns `-WOLFIP_EAGAIN` at once and wolfIP sends the frame again on a later poll.
+- Transmit: `send()` takes frames of up to 1518 bytes (a VLAN-tagged frame), as the MAC appends the 4-byte FCS. It copies each frame into one of the transmit ring buffers (8 by default) and returns while the MAC sends it in the background; the MAC pads short frames. When all are in use, `send()` returns `-WOLFIP_EAGAIN` at once and wolfIP retries: a queued TCP segment stays queued, and a refused ACK is sent again.
+- A fatal bus error stops the EMAC DMA. The next `poll()` or `send()` resets the MAC and DMA and starts them again with fresh rings, dropping the frames that were in them; `nxp_mcxe_emac_bus_errors()` counts these errors.
 
 ## Memory
 

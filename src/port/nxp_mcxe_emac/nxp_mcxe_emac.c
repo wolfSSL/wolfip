@@ -40,9 +40,12 @@
 
 #define EMAC_RX_DESC_NUM        NXP_MCXE_EMAC_RX_DESC
 #define EMAC_TX_DESC_NUM        NXP_MCXE_EMAC_TX_DESC
-/* Frame buffer size: holds a maximum frame (1522 bytes with a VLAN tag;
- * the FCS is stripped), so every frame fits in one descriptor */
+/* Frame buffer size: holds a maximum received frame (1518 bytes with a
+ * VLAN tag, as the MAC strips the FCS), so every frame fits in one
+ * descriptor */
 #define EMAC_BUF_SIZE           1536U
+/* Longest frame send() takes: a VLAN-tagged frame without its FCS, which
+ * the MAC appends (1522 bytes on the wire) */
 #define EMAC_MAX_FRAME_LEN      1518U
 
 /* RMII reference clock and the MAC transmit/receive clocks derived from
@@ -126,12 +129,19 @@ static uint8_t g_tx_buf[EMAC_TX_DESC_NUM][EMAC_BUF_SIZE] EMAC_ALIGN;
 
 static uint32_t g_rx_idx;
 static uint32_t g_tx_idx;
-static uint32_t g_core_hz;
 static int g_running;
+/* Set when an MDIO transfer times out: later ones fail at once, so the PHY
+ * waits cannot each wait for the timeout. Cleared by nxp_mcxe_emac_init(). */
+static int g_mdio_failed;
 static int g_phy_addr = -1;
+/* MAC address and PHY status of the running MAC, to restart it after a bus
+ * error */
+static uint8_t g_mac[6];
+static uint16_t g_scsr;
 
 #if NXP_MCXE_EMAC_IRQ
 static volatile uint32_t g_rx_pending;
+static volatile uint32_t g_bus_error_pending;
 #endif
 static volatile uint32_t g_bus_errors;
 #if NXP_MCXE_EMAC_STATS
@@ -166,10 +176,15 @@ static uint32_t mux0_clock_hz(uint32_t div)
            (MC_CGM_DC_GET_DIV(MC_CGM_MUX_DC(0, div)) + 1U);
 }
 
-/* Core cycles in us microseconds. */
+/* Core cycles in us microseconds (up to about 26 s at 160 MHz), at the
+ * clock the core runs now: the application may change it after init.
+ * Whole milliseconds and the rest are scaled apart, so the product stays
+ * within 32 bits. */
 static uint32_t us_to_cycles(uint32_t us)
 {
-    return us * (g_core_hz / 1000000U);
+    uint32_t khz = mux0_clock_hz(MC_CGM_DIV_CORE) / 1000U;
+
+    return (us / 1000U) * khz + ((us % 1000U) * khz) / 1000U;
 }
 
 static void delay_us(uint32_t us)
@@ -221,43 +236,6 @@ static uint32_t dma_desc_addr(const struct emac_desc *ring, uint32_t idx)
     return dma_addr(ring) + idx * (uint32_t)sizeof(struct emac_desc);
 }
 
-static int mdio_wait(void)
-{
-    return wait_reg(&EMAC_MAC_MDIO_ADDR, EMAC_MDIO_ADDR_GB, 0U,
-                    MDIO_TIMEOUT_US);
-}
-
-static int mdio_read(uint8_t phy, uint8_t reg, uint16_t *value)
-{
-    uint32_t cr = EMAC_MAC_MDIO_ADDR & EMAC_MDIO_ADDR_CR_MASK;
-    int ret = mdio_wait();
-
-    if (ret == 0) {
-        EMAC_MAC_MDIO_ADDR = cr | EMAC_MDIO_ADDR_GOC_READ |
-                             EMAC_MDIO_ADDR_PA(phy) |
-                             EMAC_MDIO_ADDR_RDA(reg) | EMAC_MDIO_ADDR_GB;
-        ret = mdio_wait();
-    }
-    if (ret == 0)
-        *value = (uint16_t)(EMAC_MAC_MDIO_DATA & EMAC_MDIO_DATA_GD_MASK);
-    return ret;
-}
-
-static int mdio_write(uint8_t phy, uint8_t reg, uint16_t value)
-{
-    uint32_t cr = EMAC_MAC_MDIO_ADDR & EMAC_MDIO_ADDR_CR_MASK;
-    int ret = mdio_wait();
-
-    if (ret == 0) {
-        EMAC_MAC_MDIO_DATA = value;
-        EMAC_MAC_MDIO_ADDR = cr | EMAC_MDIO_ADDR_GOC_WRITE |
-                             EMAC_MDIO_ADDR_PA(phy) |
-                             EMAC_MDIO_ADDR_RDA(reg) | EMAC_MDIO_ADDR_GB;
-        ret = mdio_wait();
-    }
-    return ret;
-}
-
 /* MDC = CSR clock (AIPS_PLAT_CLK) / divider, at most 2.5 MHz */
 static uint32_t mdio_cr(uint32_t csr_hz)
 {
@@ -274,6 +252,63 @@ static uint32_t mdio_cr(uint32_t csr_hz)
     if (mhz < 250U)
         return 4U;      /* / 102 */
     return 5U;          /* / 124 */
+}
+
+/* MDIO address register clock range for the CSR clock the core runs now:
+ * the application may change the clock after init */
+static uint32_t mdio_addr_cr(void)
+{
+    return EMAC_MDIO_ADDR_CR(mdio_cr(mux0_clock_hz(MC_CGM_DIV_AIPS_PLAT)));
+}
+
+static int mdio_wait(void)
+{
+    int ret = wait_reg(&EMAC_MAC_MDIO_ADDR, EMAC_MDIO_ADDR_GB, 0U,
+                       MDIO_TIMEOUT_US);
+
+    if (ret != 0)
+        g_mdio_failed = 1;
+    return ret;
+}
+
+/* Wait until the MDIO interface is idle. Fails at once after an earlier
+ * timeout, until nxp_mcxe_emac_init() runs again. */
+static int mdio_start(void)
+{
+    if (g_mdio_failed)
+        return -1;
+    return mdio_wait();
+}
+
+static int mdio_read(uint8_t phy, uint8_t reg, uint16_t *value)
+{
+    uint32_t cr = mdio_addr_cr();
+    int ret = mdio_start();
+
+    if (ret == 0) {
+        EMAC_MAC_MDIO_ADDR = cr | EMAC_MDIO_ADDR_GOC_READ |
+                             EMAC_MDIO_ADDR_PA(phy) |
+                             EMAC_MDIO_ADDR_RDA(reg) | EMAC_MDIO_ADDR_GB;
+        ret = mdio_wait();
+    }
+    if (ret == 0)
+        *value = (uint16_t)(EMAC_MAC_MDIO_DATA & EMAC_MDIO_DATA_GD_MASK);
+    return ret;
+}
+
+static int mdio_write(uint8_t phy, uint8_t reg, uint16_t value)
+{
+    uint32_t cr = mdio_addr_cr();
+    int ret = mdio_start();
+
+    if (ret == 0) {
+        EMAC_MAC_MDIO_DATA = value;
+        EMAC_MAC_MDIO_ADDR = cr | EMAC_MDIO_ADDR_GOC_WRITE |
+                             EMAC_MDIO_ADDR_PA(phy) |
+                             EMAC_MDIO_ADDR_RDA(reg) | EMAC_MDIO_ADDR_GB;
+        ret = mdio_wait();
+    }
+    return ret;
 }
 
 static void frame_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
@@ -424,11 +459,29 @@ void nxp_mcxe_emac_irq_handler(void)
     EMAC_DMA_CH0_STAT = stat;
     if ((stat & EMAC_DMA_INT_RI) != 0U)
         g_rx_pending = 1U;
-    if ((stat & EMAC_DMA_INT_FBE) != 0U)
+    if ((stat & EMAC_DMA_INT_FBE) != 0U) {
         g_bus_errors++;
+        g_bus_error_pending = 1U;
+    }
     __asm__ volatile ("dsb" ::: "memory");
 }
 #endif
+
+/* Reset the MAC and DMA.
+ * Returns 0, or -1 when the reset does not complete. */
+static int emac_reset(void)
+{
+    EMAC_DMA_MODE |= EMAC_DMA_MODE_SWR;
+    EMAC_MAC_CONFIG = EMAC_MAC_CONFIG_PS | EMAC_MAC_CONFIG_FES |
+                      EMAC_MAC_CONFIG_DM;
+    if (wait_reg(&EMAC_DMA_MODE, EMAC_DMA_MODE_SWR, 0U,
+                 EMAC_RESET_TIMEOUT_US) != 0) {
+        return -1;
+    }
+    emac_irq_disable();
+    EMAC_MAC_MDIO_ADDR = mdio_addr_cr();
+    return 0;
+}
 
 static void emac_stop(void)
 {
@@ -452,6 +505,8 @@ static int phy_init(uint8_t phy)
                 ((((uint32_t)id1 << 16) | id2) & PHY_ID_REV_MASK) ==
                 PHY_LAN8741_ID) {
             ret = 0;
+            /* Found: its registers stay readable even if its setup fails */
+            g_phy_addr = (int)phy;
         }
         else {
             delay_us(1000U);
@@ -599,6 +654,44 @@ static void rx_release(void)
     EMAC_DMA_CH0_RXDESC_TAIL = dma_desc_addr(g_rx_desc, EMAC_RX_DESC_NUM);
 }
 
+/* Reset the MAC and DMA and start them again with fresh rings. Rare, and
+ * kept out of line so that poll() and send() stay small. */
+static void __attribute__((noinline)) emac_restart(void)
+{
+    emac_stop();
+    if (emac_reset() == 0)
+        emac_start(g_mac, g_scsr);
+    else
+        g_running = 0;
+}
+
+/* A fatal bus error stops the DMA. Reset the MAC and DMA and start them
+ * again with fresh rings, dropping the frames in them, so the interface
+ * does not stay dead. When the reset fails, the interface stays stopped
+ * until nxp_mcxe_emac_init() runs again. */
+static void emac_bus_error_check(void)
+{
+    uint32_t err;
+
+#if NXP_MCXE_EMAC_IRQ
+    /* Clear only a flag that was set: one the handler sets between the read
+     * and the clear would be lost, and the stopped DMA raises no more
+     * interrupts. One set after the read leads to the restart below
+     * anyway. */
+    err = g_bus_error_pending;
+    if (err != 0U)
+        g_bus_error_pending = 0U;
+#else
+    err = EMAC_DMA_CH0_STAT & EMAC_DMA_INT_FBE;
+    if (err != 0U) {
+        EMAC_DMA_CH0_STAT = EMAC_DMA_INT_FBE | EMAC_DMA_INT_AI;
+        g_bus_errors++;
+    }
+#endif
+    if (err != 0U)
+        emac_restart();
+}
+
 static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 {
     struct emac_desc *d;
@@ -608,14 +701,15 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     int ret = 0;
     (void)dev;
 
+    /* Stopped by a failed re-init or restart */
+    if (!g_running)
+        return 0;
+    emac_bus_error_check();
+    if (!g_running)
+        return 0;
 #if NXP_MCXE_EMAC_IRQ
     if (g_rx_pending == 0U)
         return 0;
-#else
-    if ((EMAC_DMA_CH0_STAT & EMAC_DMA_INT_FBE) != 0U) {
-        EMAC_DMA_CH0_STAT = EMAC_DMA_INT_FBE | EMAC_DMA_INT_AI;
-        g_bus_errors++;
-    }
 #endif
     /* Skip errored frames (FIFO overruns, CRC errors) and look at the next
      * descriptor. wolfIP takes 0 as "ring empty", so returning 0 for a bad
@@ -658,13 +752,22 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 
 static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 {
-    uint32_t idx = g_tx_idx;
-    uint32_t next = (idx + 1U) % EMAC_TX_DESC_NUM;
-    struct emac_desc *d = &g_tx_desc[idx];
+    uint32_t idx;
+    uint32_t next;
+    struct emac_desc *d;
     (void)dev;
 
     if (frame == NULL || len == 0U || len > EMAC_MAX_FRAME_LEN)
         return -1;
+    /* Stopped by a failed re-init or restart: drop at once */
+    if (!g_running)
+        return -1;
+    emac_bus_error_check();
+    if (!g_running)
+        return -1;
+    idx = g_tx_idx;
+    next = (idx + 1U) % EMAC_TX_DESC_NUM;
+    d = &g_tx_desc[idx];
     /* Ring full: wolfIP polls again soon and retries the frame (TCP data
      * and ACKs) rather than wait here inside wolfIP_poll() */
     if ((d->des3 & EMAC_DES3_OWN) != 0U) {
@@ -730,7 +833,7 @@ void nxp_mcxe_emac_stats_get(struct nxp_mcxe_emac_stats *st)
 {
     if (st != NULL) {
         memcpy(st, &g_stats, sizeof(*st));
-        st->core_hz = g_core_hz;
+        st->core_hz = mux0_clock_hz(MC_CGM_DIV_CORE);
     }
 }
 
@@ -769,13 +872,13 @@ int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
         return -5;
     }
 
-    g_core_hz = mux0_clock_hz(MC_CGM_DIV_CORE);
     DWT_LAR = DWT_LAR_KEY;
     DEMCR |= DEMCR_TRCENA;
     DWT_CTRL |= DWT_CTRL_CYCCNTENA;
 
     nxp_mcxe_emac_stop();
     g_phy_addr = -1;
+    g_mdio_failed = 0;
 
     emac_pins_init();
     /* Switch the EMAC clocks to the RMII reference clock before the EMAC
@@ -786,22 +889,11 @@ int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     DCM_GPR_DCMRWF1 = (DCM_GPR_DCMRWF1 & ~DCM_GPR_DCMRWF1_MAC_CONF_SEL_MASK) |
                       DCM_GPR_DCMRWF1_MAC_CONF_SEL_RMII;
 
-    /* Reset the MAC and DMA. Like the vendor driver, select the 10/100 port
-     * while the reset runs: it completes only with the port clocks running */
-    EMAC_DMA_MODE |= EMAC_DMA_MODE_SWR;
-    EMAC_MAC_CONFIG = EMAC_MAC_CONFIG_PS | EMAC_MAC_CONFIG_FES |
-                      EMAC_MAC_CONFIG_DM;
-    if (wait_reg(&EMAC_DMA_MODE, EMAC_DMA_MODE_SWR, 0U,
-                 EMAC_RESET_TIMEOUT_US) != 0) {
+    if (emac_reset() != 0)
         return -4;
-    }
-    emac_irq_disable();
-    EMAC_MAC_MDIO_ADDR = EMAC_MDIO_ADDR_CR(
-        mdio_cr(mux0_clock_hz(MC_CGM_DIV_AIPS_PLAT)));
 
     if (phy_init(phy) != 0)
         return -2;
-    g_phy_addr = (int)phy;
     if (phy_wait_link(phy, &scsr) != 0)
         return -3;
     if ((scsr & PHY_SCSR_100M) == 0U)
@@ -809,7 +901,12 @@ int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     if (ret != 0)
         return -4;
 
-    emac_start(mac, scsr);
+    memcpy(g_mac, mac, sizeof(g_mac));
+    g_scsr = scsr;
+#if NXP_MCXE_EMAC_IRQ
+    g_bus_error_pending = 0U;
+#endif
+    emac_start(g_mac, g_scsr);
     g_running = 1;
 
     memcpy(ll->mac, mac, 6);

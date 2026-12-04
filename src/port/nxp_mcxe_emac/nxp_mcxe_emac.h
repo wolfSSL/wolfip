@@ -92,13 +92,17 @@
 #define NXP_MCXE_EMAC_FXOSC_HZ  16000000U
 #endif
 
-/* Reset the PHY, wait up to 5 s for link, start the MAC, and populate ll
- * with the MAC address, interface name and poll/send callbacks. May be
- * called again to restart the interface. Returns 0 when the MAC is running,
- * -1 on a bad argument, -2 when the PHY does not respond, -3 without link,
- * -4 when the EMAC clocks do not start or the MAC does not come out of
- * reset, and -5 when the descriptor rings are not in the DTCM (they must be,
- * see README.md). */
+/* Reset the PHY, wait for link, start the MAC, and populate ll with the
+ * MAC address, interface name and poll/send callbacks. May be called again
+ * to restart the interface. Returns 0 when the MAC is running, -1 when ll
+ * is NULL, -2 when no LAN8741 answers at NXP_MCXE_EMAC_PHY_ADDR (the driver
+ * supports that PHY only) or its reset or setup fails, -3 without link, -4
+ * when the EMAC clocks do not start or the MAC does not come out of reset,
+ * and -5 when the D-cache is on and the descriptor rings are not in the
+ * DTCM (they must be, see README.md). Until a call succeeds again, the
+ * interface drops frames sent and receives none. Without link the call
+ * blocks for up to about 6 s: the PHY reset and setup take up to about
+ * 0.7 s, then the link wait up to 5 s. */
 int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
 /* Stop the MAC, its DMA and its interrupts, for example before the core
@@ -108,13 +112,19 @@ void nxp_mcxe_emac_stop(void);
 /* MDIO address of the PHY, or -1 before the PHY was found. */
 int nxp_mcxe_emac_phy_addr(void);
 
-/* MDIO clause-22 read of the PHY (0xFFFF on error). */
+/* MDIO clause-22 read of the PHY (0xFFFF on error). After an MDIO
+ * transfer times out, every read fails until nxp_mcxe_emac_init(). */
 uint16_t nxp_mcxe_emac_phy_read(uint8_t reg);
 
-/* Non-zero when the PHY reports link up. */
+/* Non-zero when the PHY reports link up. A drop that recovered between two
+ * calls is not reported. The MAC keeps the speed and duplex found by
+ * nxp_mcxe_emac_init(): after the link changes, for example to another
+ * switch port, call it again to match the new link. */
 uint32_t nxp_mcxe_emac_link_up(void);
 
-/* EMAC DMA fatal bus errors seen since start. */
+/* EMAC DMA fatal bus errors seen since start. The next poll() or send()
+ * after one resets and restarts the MAC and DMA, dropping the frames in
+ * the rings. */
 uint32_t nxp_mcxe_emac_bus_errors(void);
 
 #if NXP_MCXE_EMAC_STATS
@@ -130,7 +140,7 @@ struct nxp_mcxe_emac_stats {
     uint64_t tx_bytes;
     uint32_t rx_frames;
     uint32_t tx_frames;
-    uint32_t tx_ring_full;      /* send() calls that found the ring full */
+    uint32_t tx_ring_full;      /* send() calls refused: ring full */
     uint32_t rx_errors;         /* frames dropped with an error status */
     uint32_t core_hz;
 };
