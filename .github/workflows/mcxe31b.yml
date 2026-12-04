@@ -61,7 +61,10 @@ jobs:
       - name: Check the interrupt handler matches the mode
         run: |
           set -euo pipefail
-          if arm-none-eabi-nm nxp_mcxe_emac.o | grep -q ' T nxp_mcxe_emac_irq_handler$'; then
+          # grep -q exits at the first match, which can end nm with
+          # SIGPIPE and, with pipefail, fail the pipeline: read nm's output
+          # in full instead
+          if arm-none-eabi-nm nxp_mcxe_emac.o | grep -c ' T nxp_mcxe_emac_irq_handler$' > /dev/null; then
             has=1
           else
             has=0

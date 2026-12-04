@@ -648,8 +648,7 @@ static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 
     if (frame == NULL || len == 0U || len > ENET_MAX_TX_LEN)
         return -1;
-    /* Stopped by a failed re-init: drop at once rather than wait out the
-     * TX timeout on a MAC that does not run */
+    /* Stopped by a failed re-init: drop at once, the MAC does not run */
     if (!g_running)
         return -1;
     enet_bus_error_check();
