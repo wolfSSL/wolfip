@@ -101,6 +101,10 @@
  * see README.md). */
 int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
+/* Stop the MAC, its DMA and its interrupts, for example before the core
+ * clock changes. nxp_mcxe_emac_init() starts it again. */
+void nxp_mcxe_emac_stop(void);
+
 /* MDIO address of the PHY, or -1 before the PHY was found. */
 int nxp_mcxe_emac_phy_addr(void);
 
@@ -121,8 +125,6 @@ struct nxp_mcxe_emac_stats {
     uint64_t rx_cycles;         /* poll() calls that returned a frame */
     uint64_t idle_cycles;       /* poll() calls that found no frame */
     uint64_t tx_cycles;         /* send() calls */
-    uint64_t tx_wait_cycles;    /* always 0: send() does not wait (same
-                                 * layout as nxp_mcxe_enet_stats) */
     uint64_t copy_cycles;       /* frame copies, both directions */
     uint64_t rx_bytes;
     uint64_t tx_bytes;

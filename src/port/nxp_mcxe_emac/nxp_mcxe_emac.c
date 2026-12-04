@@ -740,6 +740,14 @@ void nxp_mcxe_emac_stats_reset(void)
 }
 #endif
 
+void nxp_mcxe_emac_stop(void)
+{
+    if (g_running) {
+        emac_stop();
+        g_running = 0;
+    }
+}
+
 int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
 {
     static const uint8_t default_mac[6] = NXP_MCXE_EMAC_MAC;
@@ -766,10 +774,7 @@ int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     DEMCR |= DEMCR_TRCENA;
     DWT_CTRL |= DWT_CTRL_CYCCNTENA;
 
-    if (g_running) {
-        emac_stop();
-        g_running = 0;
-    }
+    nxp_mcxe_emac_stop();
     g_phy_addr = -1;
 
     emac_pins_init();
