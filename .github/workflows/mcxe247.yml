@@ -34,13 +34,26 @@ jobs:
       - name: Compile the driver and wolfIP core
         run: |
           set -euo pipefail
+          # The port directory comes first, as in the wolfBoot test-app, so
+          # wolfip.c includes the port's config.h, not the one at the top
           CFLAGS="-mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Os -std=gnu99 \
             -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
-            -I. -Isrc/port/nxp_mcxe_enet -Isrc/port ${{ matrix.defs }}"
+            -Isrc/port/nxp_mcxe_enet -I. -Isrc/port ${{ matrix.defs }}"
+          echo "CFLAGS=$CFLAGS" >> "$GITHUB_ENV"
           arm-none-eabi-gcc $CFLAGS -c src/port/nxp_mcxe_enet/nxp_mcxe_enet.c \
             -o nxp_mcxe_enet.o
           arm-none-eabi-gcc $CFLAGS -c src/wolfip.c -o wolfip.o
           arm-none-eabi-size nxp_mcxe_enet.o wolfip.o
+
+      - name: Check both use the port's config.h
+        run: |
+          set -euo pipefail
+          for src in src/wolfip.c src/port/nxp_mcxe_enet/nxp_mcxe_enet.c; do
+            cfg=$(arm-none-eabi-gcc $CFLAGS -H -fsyntax-only "$src" 2>&1 |
+                  grep -E '^\. (.*/)?config\.h$' | sed 's/^\. //')
+            echo "$src: $cfg"
+            test "$cfg" = "src/port/nxp_mcxe_enet/config.h"
+          done
 
       - name: Check the interrupt handler matches the mode
         run: |
