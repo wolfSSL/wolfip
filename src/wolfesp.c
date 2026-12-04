@@ -1685,6 +1685,74 @@ esp_transport_unwrap(struct wolfIP_ip_packet *ip, uint32_t * frame_len)
     return 0;
 }
 
+/* Get the outbound SA for a src and dst ip, in host byte order. */
+static wolfIP_esp_sa *
+esp_out_sa_find(ip4 src, ip4 dst)
+{
+    size_t i = 0;
+
+    /* todo: priority, proto / port filtering. currently this grabs
+     * the first dst and src match. */
+    for (i = 0; i < out_sa_num; ++i) {
+        if (esp_spi_valid(out_sa_list[i].spi, 0) < 0) {
+            /* skip empty slots */
+            continue;
+        }
+
+        if (out_sa_list[i].dst != 0 && dst != out_sa_list[i].dst) {
+            /* SA ip dst is configured, and doesn't match */
+            continue;
+        }
+
+        if (out_sa_list[i].src != 0 && src != out_sa_list[i].src) {
+            /* SA ip src is configured, and doesn't match */
+            continue;
+        }
+
+        return &out_sa_list[i];
+    }
+
+    return NULL;
+}
+
+/* Largest ipv4 packet from src to dst that still fits in ip_mtu once
+ * esp_transport_wrap() adds the outbound SA's header, padding and icv. */
+static uint32_t
+esp_ip_mtu(ip4 src, ip4 dst, uint32_t ip_mtu)
+{
+    wolfIP_esp_sa * esp_sa = esp_out_sa_find(src, dst);
+    uint32_t        block_len = 0;
+    uint32_t        lead = 0;
+    uint32_t        fixed = 0;
+    uint32_t        span = 0;
+
+    if (esp_sa == NULL) {
+        return ip_mtu;
+    }
+
+    /* A block cipher pads iv + payload + trailer to the block size, the
+     * others pad everything up to the icv to ESP_ICV_ALIGNMENT. */
+    block_len = esp_block_len_from_enc(esp_sa->enc);
+    if (block_len) {
+        lead = ESP_SPI_LEN + ESP_SEQ_LEN;
+    }
+    else {
+        block_len = ESP_ICV_ALIGNMENT;
+    }
+    fixed = ESP_SPI_LEN + ESP_SEQ_LEN + esp_iv_len_from_enc(esp_sa->enc)
+            + ESP_PADDING_LEN + ESP_NEXT_HEADER_LEN;
+
+    if (ip_mtu < IP_HEADER_LEN + lead + esp_sa->icv_len) {
+        return 0;
+    }
+    span = ip_mtu - IP_HEADER_LEN - lead - esp_sa->icv_len;
+    span -= span % block_len;
+    if (span + lead < fixed) {
+        return 0;
+    }
+    return IP_HEADER_LEN + span + lead - fixed;
+}
+
 /**
  * Encapsulate an ipv4 packet with ESP transport mode.
  *
@@ -1737,37 +1805,14 @@ esp_transport_wrap(struct wolfIP_ip_packet *ip, uint16_t * ip_len)
     esp_base = ip->data + (ip_hdr_len - IP_HEADER_LEN);
     payload = esp_base;
 
-    /* todo: priority, proto / port filtering. currently this grabs
-     * the first dst and src match. */
-    for (size_t i = 0; i < out_sa_num; ++i) {
-        if (esp_spi_valid(out_sa_list[i].spi, 0) < 0) {
-            /* skip empty slots */
-            continue;
-        }
-
-        if (out_sa_list[i].dst != 0 &&
-            ip->dst != ee32(out_sa_list[i].dst)) {
-            /* SA ip dst is configured, and doesn't match */
-            continue;
-        }
-
-        if (out_sa_list[i].src != 0 &&
-            ip->src != ee32(out_sa_list[i].src)) {
-            /* SA ip src is configured, and doesn't match */
-            continue;
-        }
-
-        esp_sa = &out_sa_list[i];
-        ESP_DEBUG("info: found out sa: 0x%02x%02x%02x%02x\n",
-                  esp_sa->spi[0], esp_sa->spi[1], esp_sa->spi[2],
-                  esp_sa->spi[3]);
-        break;
-    }
-
+    esp_sa = esp_out_sa_find(ee32(ip->src), ee32(ip->dst));
     if (esp_sa == NULL) {
         /* no ipsec match found */
         return 1;
     }
+    ESP_DEBUG("info: found out sa: 0x%02x%02x%02x%02x\n",
+              esp_sa->spi[0], esp_sa->spi[1], esp_sa->spi[2],
+              esp_sa->spi[3]);
 
     iv_len = esp_iv_len_from_enc(esp_sa->enc);
    /* move ip payload back to make room for ESP header (SPI, SEQ) + IV. */
@@ -1999,7 +2044,7 @@ esp_send(struct wolfIP_ll_dev * ll_dev, const struct wolfIP_ip_packet * ip,
     }
 
     /* send it */
-    esp_rc = ll_dev->send(ll_dev, esp, ip_final_len + ETH_HEADER_LEN);
+    esp_rc = wolfIP_ll_phys_send(ll_dev, esp, ip_final_len + ETH_HEADER_LEN);
     if (esp_rc < 0) {
         ESP_LOG("error: esp dev send: %d\n", esp_rc);
         return -1;

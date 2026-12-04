@@ -77,5 +77,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                                1, 4, 0);
     out_len = 0;
     (void)macsec_rx(&rx, data, size, out, sizeof(out), &out_len);
+    macsec_rx_sc_free(&rx);
     return 0;
 }

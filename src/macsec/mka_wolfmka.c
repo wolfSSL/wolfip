@@ -68,6 +68,7 @@ static int secy_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
                               size_t sak_len)
 {
     struct mka_wolfmka *m = (struct mka_wolfmka *)ctx;
+    uint8_t was_active;
     (void)kn;
     if (m->tx == NULL) {
         return -1;
@@ -75,12 +76,18 @@ static int secy_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
     if (!mka_sak_len_agrees(m, sak_len)) {
         return -1;
     }
+    was_active = m->tx->active;
     /* The key is installed but does not take the wire yet: wolfMKA moves
      * transmit onto it with enable_transmit() once every live peer reports
      * receiving on it, which is the make-before-break handover. */
     if (macsec_tx_sc_set_key(m->tx, sak, sak_len, sci, an, m->encrypt,
                              m->conf_offset, 1 /* include_sci */,
                              1 /* initial PN */) != 0) {
+        m->installed = m->tx->active ? 1U : 0U;
+        return -1;
+    }
+    /* set_key() activates the first SA of a channel, as static keys need. */
+    if (!was_active && macsec_tx_sc_set_active(m->tx, an, 0U) != 0) {
         return -1;
     }
     return 0;
@@ -329,7 +336,11 @@ int mka_wolfmka_init_psk(struct mka_wolfmka *m,
     MkaParticipantConfig cfg;
     int                  ret;
 
-    if (m == NULL || cak == NULL || ckn == NULL || sci == NULL) {
+    if (m == NULL) {
+        return -1;
+    }
+    memset(m, 0, sizeof(*m));
+    if (cak == NULL || ckn == NULL || sci == NULL) {
         return -1;
     }
     /* A CAK is 128 or 256 bits (802.1X-2010 6.2.1). Checking only the upper
@@ -347,7 +358,6 @@ int mka_wolfmka_init_psk(struct mka_wolfmka *m,
         return -1;
     }
 
-    memset(m, 0, sizeof(*m));
     m->send     = send;
     m->send_ctx = send_ctx;
     m->tx       = tx;
@@ -437,6 +447,10 @@ int mka_wolfmka_init_eap(struct mka_wolfmka *m,
     uint8_t ckn[MACSEC_KEY_LEN_MAX];
     int     ret;
 
+    if (m == NULL) {
+        return -1;
+    }
+    memset(m, 0, sizeof(*m));
     if (msk == NULL || eap_session_id == NULL) {
         return -1;
     }
@@ -496,6 +510,12 @@ void mka_wolfmka_free(struct mka_wolfmka *m)
     }
     if (m->rng != NULL) {
         wm_Crypto_RandomFree(m->rng);
+    }
+    if (m->tx != NULL) {
+        macsec_tx_sc_free(m->tx);
+    }
+    if (m->rx != NULL) {
+        macsec_rx_sc_free(m->rx);
     }
     /* Zeroise the wrapper: it holds no key material of its own, but scrubbing
      * clears the participant state and the tx/rx SC pointers so nothing stale
