@@ -1575,6 +1575,7 @@ static inline unsigned int wolfIP_socket_if_idx(const struct tsocket *t);
 #ifdef WOLFIP_ESP
 static int esp_send(struct wolfIP_ll_dev *ll_dev,
                     const struct wolfIP_ip_packet *ip, uint16_t len);
+static uint32_t esp_ip_mtu(ip4 src, ip4 dst, uint32_t ip_mtu);
 #endif
 
 #ifdef ETHERNET
@@ -1941,11 +1942,34 @@ static inline uint32_t wolfIP_ip_mtu(struct wolfIP *s, unsigned int if_idx)
     return mtu;
 }
 
+/* IP MTU from src to dst, less the overhead of a matching outbound ESP SA. */
+static inline uint32_t wolfIP_ip_mtu_to(struct wolfIP *s, unsigned int if_idx,
+                                        ip4 src, ip4 dst)
+{
+    uint32_t mtu = wolfIP_ip_mtu(s, if_idx);
+#ifdef WOLFIP_ESP
+    struct wolfIP_ll_dev *ll = wolfIP_ll_at(s, if_idx);
+
+    /* esp_send() leaves frames on non-ethernet links unwrapped. */
+    if (ll != NULL && !ll->non_ethernet)
+        mtu = esp_ip_mtu(src, dst, mtu);
+#else
+    (void)src;
+    (void)dst;
+#endif
+    return mtu;
+}
+
 static inline uint32_t wolfIP_socket_ip_mtu(const struct tsocket *t)
 {
     if (!t || !t->S)
         return 0;
-    return wolfIP_ip_mtu(t->S, wolfIP_socket_if_idx(t));
+#if WOLFIP_IPV6
+    if (t->peer_is_v6)
+        return wolfIP_ip_mtu(t->S, wolfIP_socket_if_idx(t));
+#endif
+    return wolfIP_ip_mtu_to(t->S, wolfIP_socket_if_idx(t), t->local_ip,
+                            t->remote_ip);
 }
 
 /* The IP header this socket's segments carry: 20 bytes for IPv4, 40 for
@@ -9641,7 +9665,7 @@ int wolfIP_sock_sendto(struct wolfIP *s, int sockfd, const void *buf, size_t len
         if (ts->local_ip == 0)
             ts->local_ip = src_ip;
         ts->if_idx = (uint8_t)if_idx;
-        ip_mtu = wolfIP_ip_mtu(s, if_idx);
+        ip_mtu = wolfIP_ip_mtu_to(s, if_idx, src_ip, remote_ip);
         if (ip_mtu <= (IP_HEADER_LEN + UDP_HEADER_LEN) ||
                 len > ip_mtu - IP_HEADER_LEN - UDP_HEADER_LEN)
             return -1; /* Fragmentation not supported */
@@ -9754,7 +9778,8 @@ int wolfIP_sock_sendto(struct wolfIP *s, int sockfd, const void *buf, size_t len
                     ts->local_ip = primary->ip;
             }
         }
-        ip_mtu = wolfIP_socket_ip_mtu(ts);
+        ip_mtu = wolfIP_ip_mtu_to(s, wolfIP_socket_if_idx(ts), ts->local_ip,
+                                  remote_ip);
         if (ip_mtu <= IP_HEADER_LEN ||
                 payload_len < ICMP_HEADER_LEN ||
                 payload_len > (ip_mtu - IP_HEADER_LEN))
