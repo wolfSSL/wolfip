@@ -1346,6 +1346,8 @@ struct tcpsocket {
     uint8_t persist_retries;
     uint8_t ctrl_rto_retries;
     uint8_t ctrl_rto_active;
+    /* Set when a FIN segment is handed to the driver. */
+    uint8_t fin_sent;
     uint8_t fin_wait_2_timeout_active;
     uint8_t preaccept_timeout_active;
     uint8_t is_listener;
@@ -1568,6 +1570,7 @@ static void tcp_abort(struct tsocket *ts);
 static int tcp_ctrl_state_needs_rto(const struct tsocket *t);
 static int tcp_has_pending_unsent_payload(struct tsocket *t);
 static uint32_t tcp_snd_nxt(struct tsocket *t);
+static uint32_t tcp_first_unsent_seq(struct tsocket *ts);
 static inline struct wolfIP_ll_dev *wolfIP_ll_at(struct wolfIP *s, unsigned int if_idx);
 static int wolfIP_mask_prefix_len(uint32_t mask, uint8_t *prefix_len);
 #if WOLFIP_ENABLE_FORWARDING
@@ -4812,8 +4815,10 @@ static int tcp_send_empty(struct tsocket *t, uint8_t flags)
 
     /* Pure ACKs have no retransmission path, so do not drop them when the
      * shared data/control TX FIFO is saturated by already queued payload. */
-    if (flags == TCP_FLAG_ACK)
+    if (flags == TCP_FLAG_ACK) {
+        tcp->seq = ee32(tcp_first_unsent_seq(t));
         return tcp_send_empty_immediate(t, tcp, frame_len);
+    }
     return -1;
 }
 
@@ -5358,6 +5363,18 @@ static uint32_t tcp_tx_desc_payload_len(const struct tsocket *t,
     return seg_ip_len - seg_hdr_len;
 }
 
+/* Whether our FIN has gone out at least once. */
+static int tcp_fin_on_wire(const struct tsocket *t)
+{
+    /* Both states are only entered once our FIN is acked. */
+    if (t->sock.tcp.state == TCP_FIN_WAIT_2 ||
+            t->sock.tcp.state == TCP_TIME_WAIT)
+        return 1;
+    return (t->sock.tcp.state == TCP_FIN_WAIT_1 ||
+            t->sock.tcp.state == TCP_CLOSING ||
+            t->sock.tcp.state == TCP_LAST_ACK) && t->sock.tcp.fin_sent;
+}
+
 /* SND.NXT as transmitted: seq runs ahead by queued data and never covers the
  * FIN, and a peer drops an RST below its RCV.NXT without a challenge ACK. */
 static uint32_t tcp_snd_nxt(struct tsocket *t)
@@ -5367,7 +5384,6 @@ static uint32_t tcp_snd_nxt(struct tsocket *t)
     uint32_t budget;
     uint32_t snd_nxt;
     uint32_t fin_end;
-    int fin_unsent = 0;
 
     snd_nxt = t->sock.tcp.snd_una;
     if (t->sock.tcp.state == TCP_SYN_RCVD)
@@ -5384,16 +5400,10 @@ static uint32_t tcp_snd_nxt(struct tsocket *t)
         if (desc->flags & (PKT_FLAG_SENT | PKT_FLAG_ACKED | PKT_FLAG_RETRANS)) {
             if (tcp_seq_lt(snd_nxt, seg_end))
                 snd_nxt = seg_end;
-        } else if (seg->flags & TCP_FLAG_FIN) {
-            fin_unsent = 1;
         }
         desc = fifo_next(&t->sock.tcp.txbuf, desc);
     }
-    if ((t->sock.tcp.state == TCP_FIN_WAIT_1 ||
-            t->sock.tcp.state == TCP_FIN_WAIT_2 ||
-            t->sock.tcp.state == TCP_CLOSING ||
-            t->sock.tcp.state == TCP_LAST_ACK) &&
-            (!fin_unsent || t->sock.tcp.ctrl_rto_retries > 0)) {
+    if (tcp_fin_on_wire(t)) {
         fin_end = tcp_seq_inc(t->sock.tcp.last, 1);
         if (tcp_seq_lt(snd_nxt, fin_end))
             snd_nxt = fin_end;
@@ -8072,8 +8082,8 @@ static struct pkt_desc *tcp_find_pending_ack(struct tsocket *ts, struct pkt_desc
     return NULL;
 }
 
-/* Sequence of the first queued-but-unsent data byte, or SND.NXT when no data
- * is queued. A pure ACK sent ahead of queued data must carry this, not
+/* Sequence of the first queued-but-unsent data byte, else the sequence after
+ * any FIN we sent. A pure ACK sent ahead of queued data must carry this, not
  * SND.NXT (which counts the queued bytes), to stay inside the peer window. */
 static uint32_t tcp_first_unsent_seq(struct tsocket *ts)
 {
@@ -8102,6 +8112,8 @@ static uint32_t tcp_first_unsent_seq(struct tsocket *ts)
         if (!scan || scan == head)
             break;
     }
+    if (tcp_fin_on_wire(ts))
+        return tcp_seq_inc(ts->sock.tcp.last, 1);
     return ts->sock.tcp.seq;
 }
 
@@ -15560,6 +15572,8 @@ tcp_seg_sent:
 #endif
                     desc->flags |= PKT_FLAG_SENT;
                     desc->flags &= ~PKT_FLAG_RETRANS;
+                    if (tcp->flags & TCP_FLAG_FIN)
+                        ts->sock.tcp.fin_sent = 1;
                     if (is_retrans)
                         desc->flags |= PKT_FLAG_WAS_RETRANS;
                     desc->time_sent = now;

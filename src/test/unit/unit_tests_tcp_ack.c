@@ -3955,6 +3955,7 @@ START_TEST(test_tcp_last_ack_closes_socket)
     ts->sock.tcp.state = TCP_LAST_ACK;
     ts->sock.tcp.last = 9;
     ts->sock.tcp.seq = 9;
+    ts->sock.tcp.fin_sent = 1;
     ts->local_ip = local_ip;
     ts->remote_ip = remote_ip;
     ts->src_port = local_port;
@@ -4007,6 +4008,7 @@ START_TEST(test_tcp_last_ack_closes_socket_delivers_closed_event)
     ts->sock.tcp.state = TCP_LAST_ACK;
     ts->sock.tcp.last = 9;
     ts->sock.tcp.seq = 9;
+    ts->sock.tcp.fin_sent = 1;
     ts->local_ip = local_ip;
     ts->remote_ip = remote_ip;
     ts->src_port = local_port;

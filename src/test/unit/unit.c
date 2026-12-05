@@ -686,6 +686,11 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_utils, test_sock_abort_without_peer_sends_nothing);
     tcase_add_test(tc_utils, test_sock_abort_fin_wait_1_rst_covers_sent_fin);
     tcase_add_test(tc_utils, test_sock_abort_fin_wait_2_rst_covers_acked_fin);
+    tcase_add_test(tc_utils, test_sock_abort_fin_wait_2_rst_covers_rto_fin);
+    tcase_add_test(tc_utils, test_tcp_ack_txbuf_full_uses_first_unsent_seq);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_ack_of_peer_fin_skips_own_fin);
+    tcase_add_test(tc_utils, test_tcp_first_unsent_seq_counts_fin_once_sent);
+    tcase_add_test(tc_utils, test_tcp_first_unsent_seq_ignores_blocked_fin);
     tcase_add_test(tc_utils, test_listener_close_resets_parked_syn_rcvd_child);
     tcase_add_test(tc_utils, test_sock_abort_queued_data_rst_at_snd_una);
     tcase_add_test(tc_utils, test_sock_abort_preaccept_listener_stops_listening);
