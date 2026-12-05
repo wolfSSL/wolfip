@@ -1571,6 +1571,8 @@ static int tcp_ctrl_state_needs_rto(const struct tsocket *t);
 static int tcp_has_pending_unsent_payload(struct tsocket *t);
 static uint32_t tcp_snd_nxt(struct tsocket *t);
 static uint32_t tcp_first_unsent_seq(struct tsocket *ts);
+static struct pkt_desc *tcp_find_pending_ack(struct tsocket *ts,
+        struct pkt_desc *start);
 static inline struct wolfIP_ll_dev *wolfIP_ll_at(struct wolfIP *s, unsigned int if_idx);
 static int wolfIP_mask_prefix_len(uint32_t mask, uint8_t *prefix_len);
 #if WOLFIP_ENABLE_FORWARDING
@@ -4803,11 +4805,28 @@ static int tcp_send_empty(struct tsocket *t, uint8_t flags)
     struct wolfIP_tcp_seg *tcp;
     uint8_t buffer[sizeof(struct wolfIP_tcp_seg) + TCP_MAX_OPTIONS_LEN];
     uint32_t frame_len;
+    struct pkt_desc *pending;
+    struct wolfIP_tcp_seg *queued;
 
     if (!t)
         return -WOLFIP_EINVAL;
     tcp = (struct wolfIP_tcp_seg *)buffer;
     frame_len = tcp_build_empty(t, tcp, flags);
+    /* The flush refreshes a queued pure ACK with the same options, so it stands
+     * in for this one unless this is a duplicate (same ack and window). */
+    pending = (flags == TCP_FLAG_ACK && t->sock.tcp.rx_sack_count == 0) ?
+        tcp_find_pending_ack(t, fifo_peek(&t->sock.tcp.txbuf)) : NULL;
+    if (pending) {
+        queued = (struct wolfIP_tcp_seg *)(t->txmem + pending->pos +
+                sizeof(*pending));
+        if (queued->hlen == tcp->hlen &&
+                (queued->ack != tcp->ack || queued->win != tcp->win)) {
+            queued->ack = tcp->ack;
+            queued->win = tcp->win;
+            wolfIP_wake(t->S);
+            return 0;
+        }
+    }
     if (fifo_push(&t->sock.tcp.txbuf, tcp, frame_len) == 0) {
         wolfIP_wake(t->S);
         return 0;

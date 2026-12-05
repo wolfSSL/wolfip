@@ -843,6 +843,10 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_utils, test_tcp_merge_sack_blocks_adjacent_and_disjoint);
     tcase_add_test(tc_utils, test_tcp_merge_sack_blocks_wrap_order);
     tcase_add_test(tc_utils, test_tcp_recv_tracks_holes_and_sack_blocks);
+    tcase_add_test(tc_utils, test_tcp_recv_in_order_acks_coalesce);
+    tcase_add_test(tc_utils, test_tcp_recv_sack_acks_not_coalesced);
+    tcase_add_test(tc_utils, test_tcp_recv_dup_acks_not_coalesced);
+    tcase_add_test(tc_utils, test_tcp_window_update_ack_coalesces);
     tcase_add_test(tc_utils, test_tcp_rebuild_rx_sack_right_edge_wraps);
     tcase_add_test(tc_utils, test_tcp_rebuild_rx_sack_triggering_block_first);
     tcase_add_test(tc_utils, test_tcp_recv_ooo_table_full_does_not_sack_discarded_segment);
