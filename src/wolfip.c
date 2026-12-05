@@ -1333,6 +1333,7 @@ struct tcpsocket {
     /* Time (ms, truncated) the last data segment was sent, for the RFC 5681
      * 4.1 restart window after an idle period. */
     uint32_t last_data_tx;
+    uint32_t last_data_rx;
     uint32_t last_early_rexmit_ack;
     /* Right edge of the receive window last advertised (SWS avoidance). */
     uint32_t rcv_edge;
@@ -4514,6 +4515,29 @@ static void tcp_rebuild_rx_sack(struct tsocket *t, uint32_t trig_seq,
     }
 }
 
+/* Nonzero when the OOO cache already holds every byte of [seq, seq + len). */
+static int tcp_ooo_covered(const struct tsocket *t, uint32_t seq,
+        uint32_t len)
+{
+    uint32_t end = tcp_seq_inc(seq, len);
+    int progressed = 1;
+    uint8_t i;
+
+    while (progressed && tcp_seq_lt(seq, end)) {
+        progressed = 0;
+        for (i = 0; i < TCP_OOO_MAX_SEGS; i++) {
+            const struct tcp_ooo_seg *o = &t->sock.tcp.ooo[i];
+            uint32_t o_end = tcp_seq_inc(o->seq, o->len);
+            if (o->used && tcp_seq_leq(o->seq, seq) &&
+                    tcp_seq_lt(seq, o_end)) {
+                seq = o_end;
+                progressed = 1;
+            }
+        }
+    }
+    return !tcp_seq_lt(seq, end);
+}
+
 static int tcp_store_ooo_segment(struct tsocket *t, const uint8_t *data,
         uint32_t seq, uint32_t len)
 {
@@ -5732,14 +5756,17 @@ static void tcp_recv_len(struct tsocket *t, struct wolfIP_tcp_seg *seg,
             t->sock.tcp.ack = tcp_seq_inc(seq, seg_len);
             tcp_consume_ooo(t);
             t->events |= CB_EVENT_READABLE;
+            t->sock.tcp.last_data_rx = (uint32_t)t->S->last_tick;
         }
         tcp_send_ack(t);
     } else if (tcp_seq_lt(t->sock.tcp.ack, seq)) {
+        int covered = tcp_ooo_covered(t, seq, seg_len);
         /* Hole detected: segment starts above ACK, so cache it as OOO and
          * immediately ACK with SACK blocks describing what we already have. */
         /* A segment that could not be cached is not SACKed: the sender
          * would treat it as received and skip fast retransmit for it. */
-        (void)tcp_store_ooo_segment(t, payload, seq, seg_len);
+        if (tcp_store_ooo_segment(t, payload, seq, seg_len) == 0 && !covered)
+            t->sock.tcp.last_data_rx = (uint32_t)t->S->last_tick;
         tcp_send_ack(t);
     }
 }
@@ -6592,6 +6619,7 @@ static void tcp_ack_len(struct tsocket *t, const struct wolfIP_tcp_seg *tcp,
     if (t->sock.tcp.state == TCP_FIN_WAIT_1 && tcp_seq_leq(fin_acked, ack)) {
         t->sock.tcp.state = TCP_FIN_WAIT_2;
         tcp_ctrl_rto_stop(t);
+        t->sock.tcp.last_data_rx = (uint32_t)t->S->last_tick;
         if (tcp_fin_wait_2_timeout_start(t, t->S->last_tick) < 0) {
             /* Nothing would bound the wait: close now, deferred as above. */
             t->sock.tcp.state = TCP_CLOSED;
@@ -7789,6 +7817,7 @@ static void tcp_rto_cb(void *arg)
     uint32_t budget;
     uint32_t first_sent_seq = 0;
     uint32_t prev_in_flight;
+    uint32_t idle;
     if (ts->proto != WI_IPPROTO_TCP)
         return;
     if (ts->sock.tcp.fin_wait_2_timeout_active) {
@@ -7797,6 +7826,11 @@ static void tcp_rto_cb(void *arg)
             return;
         }
         tcp_fin_wait_2_timeout_stop(ts);
+        /* Peer data since the timer was armed pushes the deadline back. */
+        idle = (uint32_t)ts->S->last_tick - ts->sock.tcp.last_data_rx;
+        if (idle < TCP_FIN_WAIT_2_TIMEOUT_MS &&
+                tcp_fin_wait_2_timeout_start(ts, ts->S->last_tick - idle) == 0)
+            return;
         ts->sock.tcp.state = TCP_CLOSED;
         close_socket(ts);
         return;
@@ -8025,10 +8059,11 @@ static void tcp_resync_inflight(struct wolfIP *s, struct tsocket *ts, uint64_t n
         scan = next;
     }
     ts->sock.tcp.bytes_in_flight = calc_in_flight;
-    /* The pre-accept fast-fail rides on tmr_rto with its own semantics and
+    /* The pre-accept fast-fail and the FIN_WAIT_2 timeout ride on tmr_rto and
      * must survive a payload-less txbuf (an accepted handshake has nothing
-     * in flight), so resync must not cancel or re-arm it. */
-    if (!ts->sock.tcp.preaccept_timeout_active) {
+     * in flight), so resync must not cancel or re-arm them. */
+    if (!ts->sock.tcp.preaccept_timeout_active &&
+            !ts->sock.tcp.fin_wait_2_timeout_active) {
         if (has_sent_payload && ts->sock.tcp.tmr_rto == NO_TIMER) {
             struct wolfIP_timer new_tmr = {};
             new_tmr.cb = tcp_rto_cb;

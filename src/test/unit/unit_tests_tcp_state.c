@@ -1280,6 +1280,7 @@ START_TEST(test_tcp_rto_cb_fin_wait_2_timeout_closes_socket)
     ts->sock.tcp.tmr_rto = NO_TIMER;
     ts->sock.tcp.fin_wait_2_timeout_active = 1;
     fifo_init(&ts->sock.tcp.txbuf, ts->txmem, TXBUF_SIZE);
+    s.last_tick = TCP_FIN_WAIT_2_TIMEOUT_MS;
 
     tcp_rto_cb(ts);
 
@@ -1425,6 +1426,33 @@ START_TEST(test_tcp_fin_wait_2_timeout_start_heap_full_leaves_flag_clear)
 
     ck_assert_uint_eq(ts->sock.tcp.tmr_rto, NO_TIMER);
     ck_assert_int_eq(ts->sock.tcp.fin_wait_2_timeout_active, 0);
+}
+END_TEST
+
+/* FIN_WAIT_2 expiry with recent peer data and the timer heap full: closes. */
+START_TEST(test_tcp_rto_cb_fin_wait_2_rearm_heap_full_closes)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+
+    wolfIP_init(&s);
+    mock_link_init(&s);
+
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.state = TCP_FIN_WAIT_2;
+    ts->sock.tcp.tmr_rto = NO_TIMER;
+    ts->sock.tcp.fin_wait_2_timeout_active = 1;
+    ts->sock.tcp.last_data_rx = 1000;
+    fifo_init(&ts->sock.tcp.txbuf, ts->txmem, TXBUF_SIZE);
+    s.last_tick = TCP_FIN_WAIT_2_TIMEOUT_MS;
+    fill_timer_heap(&s);
+
+    tcp_rto_cb(ts);
+
+    ck_assert_int_eq(ts->proto, 0);
 }
 END_TEST
 

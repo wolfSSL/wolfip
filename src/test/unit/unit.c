@@ -691,6 +691,10 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_utils, test_tcp_fin_wait_2_ack_of_peer_fin_skips_own_fin);
     tcase_add_test(tc_utils, test_tcp_first_unsent_seq_counts_fin_once_sent);
     tcase_add_test(tc_utils, test_tcp_first_unsent_seq_ignores_blocked_fin);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_timeout_across_tick_wrap);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_data_restarts_timeout);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_ooo_data_restarts_timeout);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_ooo_retransmit_keeps_timeout);
     tcase_add_test(tc_utils, test_listener_close_resets_parked_syn_rcvd_child);
     tcase_add_test(tc_utils, test_sock_abort_queued_data_rst_at_snd_una);
     tcase_add_test(tc_utils, test_sock_abort_preaccept_listener_stops_listening);
@@ -1857,6 +1861,7 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_core, test_tcp_rto_cb_ctrl_maxretries_nonlistener_closes);
     tcase_add_test(tc_core, test_tcp_rto_cb_ctrl_rearm_heap_full_closes);
     tcase_add_test(tc_core, test_tcp_fin_wait_2_timeout_start_heap_full_leaves_flag_clear);
+    tcase_add_test(tc_core, test_tcp_rto_cb_fin_wait_2_rearm_heap_full_closes);
     tcase_add_test(tc_core, test_tcp_preaccept_timeout_start_heap_full_leaves_flag_clear);
     tcase_add_test(tc_core, test_sock_connect_tcp_heap_full_does_not_pin_syn_sent);
     tcase_add_test(tc_core, test_sock_connect_tcp_heap_full_drops_queued_syn);
