@@ -92,20 +92,10 @@
 #define PHY_LINK_POLL_US        10000U
 #define PHY_LINK_POLLS          500U    /* 5 seconds */
 #define PHY_ID_POLLS            100U
-#define PHY_RESET_POLLS         500U
 
-/* IEEE 802.3 clause 22 and LAN8741 registers */
-#define PHY_BMCR                0x00U
-#define PHY_BSR                 0x01U
-#define PHY_ID1                 0x02U
-#define PHY_ID2                 0x03U
-#define PHY_ANAR                0x04U
-#define PHY_SCSR                0x1FU   /* special control/status */
-#define PHY_BMCR_RESET          0x8000U
-#define PHY_BMCR_ANEN           0x1000U
-#define PHY_BMCR_ANRESTART      0x0200U
-#define PHY_BSR_LINK            0x0004U
-#define PHY_ANAR_ALL            0x01E1U /* 10/100 half/full, 802.3 */
+/* LAN8741 identifier and special control/status register (the clause-22
+ * registers are in ../common/nxp_phy.h) */
+#define PHY_SCSR                0x1FU
 #define PHY_SCSR_ANDONE         0x1000U
 #define PHY_SCSR_FULL           0x0010U
 #define PHY_SCSR_100M           0x0008U
@@ -325,6 +315,35 @@ static int mdio_write(uint8_t phy, uint8_t reg, uint16_t value)
     return ret;
 }
 
+/* MDIO accessors for nxp_phy.h. A failed read returns 0xFFFF: "still
+ * resetting" to the reset wait, but "complete" to the auto-negotiation
+ * wait, so phy_wait_link() checks the link itself. */
+static uint16_t phy_read(uint32_t phy, uint32_t reg)
+{
+    uint16_t value = 0xFFFFU;
+
+    if (mdio_read((uint8_t)phy, (uint8_t)reg, &value) != 0)
+        value = 0xFFFFU;
+    return value;
+}
+
+static int phy_write(uint32_t phy, uint32_t reg, uint16_t value)
+{
+    return mdio_write((uint8_t)phy, (uint8_t)reg, value);
+}
+
+/* Shared clause-22 PHY reset and auto-negotiation start (nxp_phy_init). An
+ * MDIO read takes about 36 us with the 80 MHz CSR clock (MDC / 42), so
+ * 28000 polls bound its reset and auto-negotiation waits to about 1 s
+ * each; phy_wait_link() then waits for the link. */
+#define NXP_PHY_HELPERS
+#define NXP_MDIO_READ           phy_read
+#define NXP_MDIO_WRITE          phy_write
+#ifndef MDIO_TIMEOUT
+#define MDIO_TIMEOUT            28000U
+#endif
+#include "../common/nxp_phy.h"
+
 static void frame_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
 #if NXP_MCXE_EMAC_STATS
@@ -505,11 +524,11 @@ static void emac_stop(void)
     EMAC_DMA_CH0_RX_CTRL &= ~EMAC_DMA_RX_CTRL_SR;
 }
 
+/* Identify the LAN8741, then reset it and start auto-negotiation */
 static int phy_init(uint8_t phy)
 {
     uint16_t id1 = 0;
     uint16_t id2 = 0;
-    uint16_t bmcr = PHY_BMCR_RESET;
     uint32_t i;
     int ret = -1;
 
@@ -526,20 +545,9 @@ static int phy_init(uint8_t phy)
             delay_us(1000U);
         }
     }
-    if (ret == 0)
-        ret = mdio_write(phy, PHY_BMCR, PHY_BMCR_RESET);
-    for (i = 0; ret == 0 && (bmcr & PHY_BMCR_RESET) != 0U; i++) {
-        if (i >= PHY_RESET_POLLS)
-            ret = -1;
-        else {
-            delay_us(1000U);
-            ret = mdio_read(phy, PHY_BMCR, &bmcr);
-        }
-    }
-    if (ret == 0)
-        ret = mdio_write(phy, PHY_ANAR, PHY_ANAR_ALL);
-    if (ret == 0)
-        ret = mdio_write(phy, PHY_BMCR, PHY_BMCR_ANEN | PHY_BMCR_ANRESTART);
+    /* 1: auto-negotiation still running, phy_wait_link() waits for it */
+    if (ret == 0 && nxp_phy_init(phy) < 0)
+        ret = -1;
     return ret;
 }
 
@@ -551,8 +559,8 @@ static int phy_wait_link(uint8_t phy, uint16_t *scsr)
     uint32_t polls;
 
     for (polls = 0; polls < PHY_LINK_POLLS; polls++) {
-        if (mdio_read(phy, PHY_BSR, &bsr) == 0 &&
-                (bsr & PHY_BSR_LINK) != 0U &&
+        if (mdio_read(phy, PHY_BMSR, &bsr) == 0 &&
+                (bsr & BMSR_LINK) != 0U &&
                 mdio_read(phy, PHY_SCSR, scsr) == 0 &&
                 (*scsr & PHY_SCSR_ANDONE) != 0U) {
             return 0;
@@ -960,11 +968,11 @@ uint32_t nxp_mcxe_emac_link_up(void)
     if (g_phy_addr < 0)
         return 0;
     /* The link bit latches low: the first read reports a past drop */
-    if (mdio_read((uint8_t)g_phy_addr, PHY_BSR, &bsr) != 0 ||
-            mdio_read((uint8_t)g_phy_addr, PHY_BSR, &bsr) != 0) {
+    if (mdio_read((uint8_t)g_phy_addr, PHY_BMSR, &bsr) != 0 ||
+            mdio_read((uint8_t)g_phy_addr, PHY_BMSR, &bsr) != 0) {
         return 0;
     }
-    return ((bsr & PHY_BSR_LINK) != 0U) ? 1U : 0U;
+    return ((bsr & BMSR_LINK) != 0U) ? 1U : 0U;
 }
 
 uint32_t nxp_mcxe_emac_bus_errors(void)

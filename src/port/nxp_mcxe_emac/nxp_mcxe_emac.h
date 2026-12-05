@@ -101,8 +101,9 @@
  * and -5 when the D-cache is on and the descriptor rings are not in the
  * DTCM (they must be, see README.md). Until a call succeeds again, the
  * interface drops frames sent and receives none. Without link the call
- * blocks for up to about 6 s: the PHY reset and setup take up to about
- * 0.7 s, then the link wait up to 5 s. */
+ * blocks for up to about 7 s: the PHY reset and the start of
+ * auto-negotiation wait up to about 1 s each, then the link wait up to
+ * 5 s. */
 int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
 /* Stop the MAC, its DMA and its interrupts, for example before the core
