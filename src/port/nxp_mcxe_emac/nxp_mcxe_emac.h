@@ -142,7 +142,8 @@ struct nxp_mcxe_emac_stats {
     uint32_t rx_frames;
     uint32_t tx_frames;
     uint32_t tx_ring_full;      /* send() calls refused: ring full */
-    uint32_t rx_errors;         /* frames dropped with an error status */
+    uint32_t rx_errors;         /* frames dropped: error status, or too long
+                                 * for the wolfIP buffer */
     uint32_t core_hz;
 };
 

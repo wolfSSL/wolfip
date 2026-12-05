@@ -505,6 +505,8 @@ void nxp_mcxe_emac_irq_handler(void)
 static int emac_reset(void)
 {
     EMAC_DMA_MODE |= EMAC_DMA_MODE_SWR;
+    /* RMII: select 100 Mbit/s full duplex while the reset runs.
+     * Keep this write between setting SWR and waiting for it to clear */
     EMAC_MAC_CONFIG = EMAC_MAC_CONFIG_PS | EMAC_MAC_CONFIG_FES |
                       EMAC_MAC_CONFIG_DM;
     if (wait_reg(&EMAC_DMA_MODE, EMAC_DMA_MODE_SWR, 0U,
