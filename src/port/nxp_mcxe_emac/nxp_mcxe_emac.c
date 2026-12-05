@@ -40,6 +40,20 @@
 
 #define EMAC_RX_DESC_NUM        NXP_MCXE_EMAC_RX_DESC
 #define EMAC_TX_DESC_NUM        NXP_MCXE_EMAC_TX_DESC
+
+/* The ring length registers take 1 to 1024 descriptors; a ring needs two,
+ * so a full transmit ring keeps one free and the receive tail moves */
+#if (NXP_MCXE_EMAC_RX_DESC < 2) || (NXP_MCXE_EMAC_RX_DESC > 1024)
+#error "NXP_MCXE_EMAC_RX_DESC must be 2 to 1024"
+#endif
+#if (NXP_MCXE_EMAC_TX_DESC < 2) || (NXP_MCXE_EMAC_TX_DESC > 1024)
+#error "NXP_MCXE_EMAC_TX_DESC must be 2 to 1024"
+#endif
+#if (NXP_MCXE_EMAC_PBL != 1) && (NXP_MCXE_EMAC_PBL != 2) && \
+    (NXP_MCXE_EMAC_PBL != 4) && (NXP_MCXE_EMAC_PBL != 8) && \
+    (NXP_MCXE_EMAC_PBL != 16) && (NXP_MCXE_EMAC_PBL != 32)
+#error "NXP_MCXE_EMAC_PBL must be 1, 2, 4, 8, 16 or 32"
+#endif
 /* Frame buffer size: holds a maximum received frame (1518 bytes with a
  * VLAN tag, as the MAC strips the FCS), so every frame fits in one
  * descriptor */
@@ -858,6 +872,8 @@ int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
     uint16_t scsr = 0;
     int ret = 0;
 
+    /* Stop first, so a failed call leaves the interface stopped */
+    nxp_mcxe_emac_stop();
     if (ll == NULL)
         return -1;
     if (mac == NULL)
@@ -872,11 +888,11 @@ int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
         return -5;
     }
 
-    DWT_LAR = DWT_LAR_KEY;
+    /* The DWT ignores writes, the unlock too, until TRCENA is set */
     DEMCR |= DEMCR_TRCENA;
+    DWT_LAR = DWT_LAR_KEY;
     DWT_CTRL |= DWT_CTRL_CYCCNTENA;
 
-    nxp_mcxe_emac_stop();
     g_phy_addr = -1;
     g_mdio_failed = 0;
 
