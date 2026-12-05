@@ -2688,8 +2688,9 @@ static int tcp6_send_seg(struct wolfIP *s, struct tsocket *t,
         int rc = nd6_resolve(s, &tx_if, &t->remote_ip6, mac);
 
         if (rc == ND6_RESOLVE_NO_ROUTE) {
+            /* tcp_abort() sends its RST or CLOSED-state ACK through here. */
             if (!(((const struct wolfIP_tcp_seg *)v4frame)->flags &
-                  TCP_FLAG_RST))
+                  TCP_FLAG_RST) && t->sock.tcp.state != TCP_CLOSED)
                 tcp_abort(t);
             return -1;
         }

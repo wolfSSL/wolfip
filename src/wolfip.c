@@ -4866,18 +4866,23 @@ static int tcp_send_empty(struct tsocket *t, uint8_t flags)
 }
 
 /* Bypasses the TX FIFO, which the caller's teardown reinitialises. */
-static int tcp_send_reset_now(struct tsocket *t)
+static int tcp_send_empty_now(struct tsocket *t, uint8_t flags, uint32_t seq)
 {
     struct wolfIP_tcp_seg *tcp;
     uint8_t buffer[sizeof(struct wolfIP_tcp_seg) + TCP_MAX_OPTIONS_LEN];
     uint32_t frame_len;
 
+    tcp = (struct wolfIP_tcp_seg *)buffer;
+    frame_len = tcp_build_empty(t, tcp, flags);
+    tcp->seq = ee32(seq);
+    return tcp_send_empty_immediate(t, tcp, frame_len);
+}
+
+static int tcp_send_reset_now(struct tsocket *t)
+{
     if (!t)
         return -WOLFIP_EINVAL;
-    tcp = (struct wolfIP_tcp_seg *)buffer;
-    frame_len = tcp_build_empty(t, tcp, TCP_FLAG_RST | TCP_FLAG_ACK);
-    tcp->seq = ee32(tcp_snd_nxt(t));
-    return tcp_send_empty_immediate(t, tcp, frame_len);
+    return tcp_send_empty_now(t, TCP_FLAG_RST | TCP_FLAG_ACK, tcp_snd_nxt(t));
 }
 
 static void tcp_send_ack(struct tsocket *t)
@@ -10967,6 +10972,8 @@ int wolfIP_sock_close(struct wolfIP *s, int sockfd)
 
 static void tcp_abort(struct tsocket *ts)
 {
+    uint32_t seq;
+
     switch (ts->sock.tcp.state) {
         case TCP_SYN_RCVD:
         case TCP_ESTABLISHED:
@@ -10974,6 +10981,15 @@ static void tcp_abort(struct tsocket *ts)
         case TCP_FIN_WAIT_1:
         case TCP_FIN_WAIT_2:
             (void)tcp_send_reset_now(ts);
+            break;
+        case TCP_TIME_WAIT:
+            /* A queued ACK of the peer FIN would be dropped with the FIFO. */
+            if (ts->sock.tcp.ack_retry_pending ||
+                    tcp_find_pending_ack(ts, fifo_peek(&ts->sock.tcp.txbuf))) {
+                seq = tcp_first_unsent_seq(ts);
+                ts->sock.tcp.state = TCP_CLOSED;
+                (void)tcp_send_empty_now(ts, TCP_FLAG_ACK, seq);
+            }
             break;
         default:
             break;
