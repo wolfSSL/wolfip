@@ -1314,6 +1314,32 @@ START_TEST(test_tcp_rto_cb_fin_wait_2_wrong_state_stops_timer)
 }
 END_TEST
 
+/* time_wait_timeout fires in ESTABLISHED: the flag clears, the socket stays */
+START_TEST(test_tcp_rto_cb_time_wait_wrong_state_stops_timer)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+
+    wolfIP_init(&s);
+    mock_link_init(&s);
+    wolfIP_ipconfig_set(&s, 0x0A000001U, 0xFFFFFF00U, 0);
+
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.state = TCP_ESTABLISHED;
+    ts->sock.tcp.tmr_rto = NO_TIMER;
+    ts->sock.tcp.time_wait_timeout_active = 1;
+    fifo_init(&ts->sock.tcp.txbuf, ts->txmem, TXBUF_SIZE);
+
+    tcp_rto_cb(ts);
+
+    ck_assert_int_ne(ts->proto, 0);
+    ck_assert_int_eq(ts->sock.tcp.time_wait_timeout_active, 0);
+}
+END_TEST
+
 /* ctrl_rto fires when not needed (e.g. already in ESTABLISHED): stops */
 START_TEST(test_tcp_rto_cb_ctrl_not_needed_stops)
 {
@@ -1453,6 +1479,103 @@ START_TEST(test_tcp_rto_cb_fin_wait_2_rearm_heap_full_closes)
     tcp_rto_cb(ts);
 
     ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Peer FIN in FIN_WAIT_2 with the timer heap full: abort and send the ACK. */
+START_TEST(test_tcp_time_wait_heap_full_aborts_with_ack)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    uint32_t frames_before;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    tcp_fin_wait_2_timeout_stop(ts);
+    fill_timer_heap(&s);
+    frames_before = last_frame_sent_count;
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->proto, 0);
+    ck_assert_uint_eq(last_frame_sent_count, frames_before + 1);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
+}
+END_TEST
+
+/* ACK of our FIN in CLOSING with the timer heap full: abort, send the ACK. */
+START_TEST(test_tcp_closing_heap_full_aborts_with_ack)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    uint32_t frames_before;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_accepted_child(&s);
+    ck_assert_int_ge(sd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    ck_assert_int_eq(wolfIP_sock_close(&s, sd), 0);
+    last = ts->sock.tcp.last;
+    (void)wolfIP_poll(&s, 3);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_CLOSING);
+    tcp_ctrl_rto_stop(ts);
+    fill_timer_heap(&s);
+    frames_before = last_frame_sent_count;
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 3, last + 1,
+                       TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->proto, 0);
+    ck_assert_uint_eq(last_frame_sent_count, frames_before + 1);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
+}
+END_TEST
+
+/* Retransmitted peer FIN in TIME_WAIT with the timer heap full: abort. */
+START_TEST(test_tcp_time_wait_restart_heap_full_aborts)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    uint32_t frames_before;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    timer_binheap_cancel(&s.timers, ts->sock.tcp.tmr_rto);
+    ts->sock.tcp.tmr_rto = NO_TIMER;
+    fill_timer_heap(&s);
+    frames_before = last_frame_sent_count;
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->proto, 0);
+    ck_assert_uint_eq(last_frame_sent_count, frames_before + 1);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
 }
 END_TEST
 

@@ -5414,7 +5414,7 @@ START_TEST(test_tcp_ack_fin_wait_1_ack_of_fin_moves_to_fin_wait_2_and_arms_timeo
 }
 END_TEST
 
-START_TEST(test_tcp_ack_closing_ack_of_fin_moves_to_time_wait_and_stops_timer)
+START_TEST(test_tcp_ack_closing_ack_of_fin_arms_time_wait)
 {
     struct wolfIP s;
     struct tsocket *ts;
@@ -5452,9 +5452,11 @@ START_TEST(test_tcp_ack_closing_ack_of_fin_moves_to_time_wait_and_stops_timer)
     tcp_ack(ts, &ackseg);
 
     ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
-    ck_assert_int_eq(ts->sock.tcp.tmr_rto, NO_TIMER);
     ck_assert_uint_eq(ts->sock.tcp.ctrl_rto_active, 0);
     ck_assert_uint_eq(ts->sock.tcp.ctrl_rto_retries, 0);
+    ck_assert_uint_eq(ts->sock.tcp.time_wait_timeout_active, 1);
+    ck_assert_uint_eq(find_timer_expiry(&s, ts->sock.tcp.tmr_rto),
+            s.last_tick + TCP_TIME_WAIT_TIMEOUT_MS);
 }
 END_TEST
 

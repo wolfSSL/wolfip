@@ -239,6 +239,9 @@ struct wolfIP_icmp_packet;
 #ifndef TCP_FIN_WAIT_2_TIMEOUT_MS
 #define TCP_FIN_WAIT_2_TIMEOUT_MS 60000U
 #endif
+#ifndef TCP_TIME_WAIT_TIMEOUT_MS
+#define TCP_TIME_WAIT_TIMEOUT_MS 60000U
+#endif
 /* A listener that completes the handshake without being accepted would be
  * pinned in ESTABLISHED forever (accept() only handles SYN_RCVD/LISTEN and
  * no other timer is armed): reclaim the port after this grace period. */
@@ -1350,6 +1353,7 @@ struct tcpsocket {
     /* Set when a FIN segment is handed to the driver. */
     uint8_t fin_sent;
     uint8_t fin_wait_2_timeout_active;
+    uint8_t time_wait_timeout_active;
     uint8_t preaccept_timeout_active;
     uint8_t is_listener;
     uint8_t ack_retry_pending;
@@ -5208,6 +5212,7 @@ static int tcp_ctrl_rto_start(struct tsocket *t, uint64_t now)
      * dispatches on the timeout flags from that same slot, so every flag
      * it replaces must be cleared with the timer it armed. */
     t->sock.tcp.fin_wait_2_timeout_active = 0;
+    t->sock.tcp.time_wait_timeout_active = 0;
     t->sock.tcp.preaccept_timeout_active = 0;
     /* Re-arms enter with the flag set by the prior arm: clear it up front
      * so a failed insert cannot leave it set with no timer behind it. */
@@ -5245,26 +5250,47 @@ static void tcp_ctrl_rto_give_up(struct tsocket *t)
     }
 }
 
-static int tcp_fin_wait_2_timeout_start(struct tsocket *t, uint64_t now)
+static int tcp_close_timeout_start(struct tsocket *t, uint64_t now,
+        uint32_t timeout_ms, uint8_t *active)
 {
     struct wolfIP_timer tmr = {0};
 
-    if (!t || t->proto != WI_IPPROTO_TCP)
-        return 0;
     /* Cleared up front so a failed insert cannot leave it set. */
-    t->sock.tcp.fin_wait_2_timeout_active = 0;
+    *active = 0;
     if (t->sock.tcp.tmr_rto != NO_TIMER) {
         timer_binheap_cancel(&t->S->timers, t->sock.tcp.tmr_rto);
         t->sock.tcp.tmr_rto = NO_TIMER;
     }
-    tmr.expires = now + TCP_FIN_WAIT_2_TIMEOUT_MS;
+    tmr.expires = now + timeout_ms;
     tmr.arg = t;
     tmr.cb = tcp_rto_cb;
     t->sock.tcp.tmr_rto = timers_binheap_insert(&t->S->timers, tmr);
     if (t->sock.tcp.tmr_rto == NO_TIMER)
         return -1;
-    t->sock.tcp.fin_wait_2_timeout_active = 1;
+    *active = 1;
     return 0;
+}
+
+static int tcp_fin_wait_2_timeout_start(struct tsocket *t, uint64_t now)
+{
+    if (!t || t->proto != WI_IPPROTO_TCP)
+        return 0;
+    return tcp_close_timeout_start(t, now, TCP_FIN_WAIT_2_TIMEOUT_MS,
+            &t->sock.tcp.fin_wait_2_timeout_active);
+}
+
+static int tcp_time_wait_timeout_start(struct tsocket *t, uint64_t now)
+{
+    if (!t || t->proto != WI_IPPROTO_TCP)
+        return 0;
+    return tcp_close_timeout_start(t, now, TCP_TIME_WAIT_TIMEOUT_MS,
+            &t->sock.tcp.time_wait_timeout_active);
+}
+
+static int tcp_close_timeout_active(const struct tsocket *t)
+{
+    return t->sock.tcp.fin_wait_2_timeout_active ||
+        t->sock.tcp.time_wait_timeout_active;
 }
 
 static void tcp_fin_wait_2_timeout_stop(struct tsocket *t)
@@ -6638,6 +6664,10 @@ static void tcp_ack_len(struct tsocket *t, const struct wolfIP_tcp_seg *tcp,
     if (t->sock.tcp.state == TCP_CLOSING && tcp_seq_leq(fin_acked, ack)) {
         t->sock.tcp.state = TCP_TIME_WAIT;
         tcp_ctrl_rto_stop(t);
+        if (tcp_time_wait_timeout_start(t, t->S->last_tick) < 0) {
+            tcp_abort(t);
+            return;
+        }
     }
 
     tcp_process_sack(t, tcp,
@@ -6699,15 +6729,15 @@ static void tcp_ack_len(struct tsocket *t, const struct wolfIP_tcp_seg *tcp,
          * stop the current RTO timer. If bytes remain in-flight and no new
          * send happens immediately, we must re-arm RTO here to avoid stalls. */
         t->sock.tcp.rto_backoff = 0;
-        /* fin_wait_2 and the pre-accept fast-fail ride on tmr_rto with their
-         * own semantics; a forward ACK must not cancel or re-arm their timer. */
-        if (!t->sock.tcp.fin_wait_2_timeout_active &&
+        /* The close timeouts and the pre-accept fast-fail ride on tmr_rto with
+         * their own semantics; a forward ACK must not cancel or re-arm them. */
+        if (!tcp_close_timeout_active(t) &&
                 !t->sock.tcp.preaccept_timeout_active &&
                 t->sock.tcp.tmr_rto != NO_TIMER) {
             timer_binheap_cancel(&t->S->timers, t->sock.tcp.tmr_rto);
             t->sock.tcp.tmr_rto = NO_TIMER;
         }
-        if (!t->sock.tcp.fin_wait_2_timeout_active &&
+        if (!tcp_close_timeout_active(t) &&
                 !t->sock.tcp.preaccept_timeout_active &&
                 t->sock.tcp.bytes_in_flight > 0) {
             struct wolfIP_timer new_tmr = { 0 };
@@ -6716,7 +6746,7 @@ static void tcp_ack_len(struct tsocket *t, const struct wolfIP_tcp_seg *tcp,
             new_tmr.arg = t;
             t->sock.tcp.tmr_rto = timers_binheap_insert(&t->S->timers, new_tmr);
         }
-        if (!t->sock.tcp.fin_wait_2_timeout_active &&
+        if (!tcp_close_timeout_active(t) &&
                 !t->sock.tcp.preaccept_timeout_active &&
                 t->sock.tcp.bytes_in_flight == 0 &&
                 !tcp_has_pending_unsent_payload(t) &&
@@ -7636,8 +7666,14 @@ static void tcp_input_flow(struct wolfIP *S, unsigned int if_idx,
                     int paws = tcp_paws_check(t, tcp, frame_len);
                     if (paws == TCP_PAWS_DROP)
                         continue;
+                    tcp_send_ack(t);
+                    if (paws == TCP_PAWS_OK && (tcp->flags & TCP_FLAG_ACK) &&
+                            (tcp->flags & TCP_FLAG_FIN) &&
+                            tcp_seq_inc(ee32(tcp->seq), tcplen + 1) ==
+                            t->sock.tcp.ack &&
+                            tcp_time_wait_timeout_start(t, S->last_tick) < 0)
+                        tcp_abort(t);
                 }
-                tcp_send_ack(t);
                 continue;
             } else if (t->sock.tcp.state == TCP_LAST_ACK) {
                 /* RFC 7323 §5.3: PAWS takes precedence over the regular
@@ -7782,6 +7818,11 @@ static void tcp_input_flow(struct wolfIP *S, unsigned int if_idx,
                             t->events |= CB_EVENT_CLOSED | CB_EVENT_READABLE;
                         }
                         tcp_send_ack(t);
+                        if (transitioned &&
+                                t->sock.tcp.state == TCP_TIME_WAIT &&
+                                tcp_time_wait_timeout_start(t,
+                                        S->last_tick) < 0)
+                            tcp_abort(t);
                     } else {
                         tcp_send_ack(t);
                     }
@@ -7835,6 +7876,15 @@ static void tcp_rto_cb(void *arg)
         idle = (uint32_t)ts->S->last_tick - ts->sock.tcp.last_data_rx;
         if (idle < TCP_FIN_WAIT_2_TIMEOUT_MS &&
                 tcp_fin_wait_2_timeout_start(ts, ts->S->last_tick - idle) == 0)
+            return;
+        ts->sock.tcp.state = TCP_CLOSED;
+        close_socket(ts);
+        return;
+    }
+    if (ts->sock.tcp.time_wait_timeout_active) {
+        ts->sock.tcp.time_wait_timeout_active = 0;
+        ts->sock.tcp.tmr_rto = NO_TIMER;
+        if (ts->sock.tcp.state != TCP_TIME_WAIT)
             return;
         ts->sock.tcp.state = TCP_CLOSED;
         close_socket(ts);
@@ -8064,11 +8114,11 @@ static void tcp_resync_inflight(struct wolfIP *s, struct tsocket *ts, uint64_t n
         scan = next;
     }
     ts->sock.tcp.bytes_in_flight = calc_in_flight;
-    /* The pre-accept fast-fail and the FIN_WAIT_2 timeout ride on tmr_rto and
+    /* The pre-accept fast-fail and the close timeouts ride on tmr_rto and
      * must survive a payload-less txbuf (an accepted handshake has nothing
      * in flight), so resync must not cancel or re-arm them. */
     if (!ts->sock.tcp.preaccept_timeout_active &&
-            !ts->sock.tcp.fin_wait_2_timeout_active) {
+            !tcp_close_timeout_active(ts)) {
         if (has_sent_payload && ts->sock.tcp.tmr_rto == NO_TIMER) {
             struct wolfIP_timer new_tmr = {};
             new_tmr.cb = tcp_rto_cb;
@@ -15673,10 +15723,10 @@ tcp_seg_sent:
                         ts->sock.tcp.last_data_tx = (uint32_t)now;
                         /* RFC 6298 5.1: a running data RTO keeps its deadline
                          * for new data; only a retransmission restarts it.
-                         * Timers shared with other roles are swapped out. */
-                        if (is_retrans || ts->sock.tcp.ctrl_rto_active ||
-                                ts->sock.tcp.fin_wait_2_timeout_active ||
-                                ts->sock.tcp.preaccept_timeout_active) {
+                         * Control and pre-accept timers are swapped out. */
+                        if (!tcp_close_timeout_active(ts) &&
+                                (is_retrans || ts->sock.tcp.ctrl_rto_active ||
+                                 ts->sock.tcp.preaccept_timeout_active)) {
                             if (ts->sock.tcp.tmr_rto != NO_TIMER) {
                                 timer_binheap_cancel(&s->timers, ts->sock.tcp.tmr_rto);
                                 ts->sock.tcp.tmr_rto = NO_TIMER;
