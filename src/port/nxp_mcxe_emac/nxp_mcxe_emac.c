@@ -791,8 +791,12 @@ static int eth_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     next = (idx + 1U) % EMAC_TX_DESC_NUM;
     d = &g_tx_desc[idx];
     /* Ring full: wolfIP polls again soon and retries the frame (TCP data
-     * and ACKs) rather than wait here inside wolfIP_poll() */
-    if ((d->des3 & EMAC_DES3_OWN) != 0U) {
+     * and ACKs) rather than wait here inside wolfIP_poll(). One descriptor
+     * stays free: the owned descriptors run up to just before idx, so with
+     * next owned, filling idx would move the tail onto the oldest pending
+     * descriptor, which the DMA reads as an empty ring. */
+    if ((d->des3 & EMAC_DES3_OWN) != 0U ||
+            (g_tx_desc[next].des3 & EMAC_DES3_OWN) != 0U) {
 #if NXP_MCXE_EMAC_STATS
         g_stats.tx_ring_full++;
 #endif

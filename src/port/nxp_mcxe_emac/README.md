@@ -26,7 +26,7 @@ The driver supports the Microchip LAN8741 only: `nxp_mcxe_emac_init()` checks th
 | REF_CLK (50 MHz in) | PTD11 | input, IMCR 296 |
 | PHY reset | PTC3 | GPIO, active low |
 
-The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) and the timestamp clock (mux 9) run from the reference clock pin, divided by 2 (25 MHz) at 100 Mbit/s and by 20 (2.5 MHz) at 10 Mbit/s. `DCM_GPR.DCMRWF1[MAC_CONF_SEL]` selects RMII before the EMAC is reset. The MDIO clock divider follows AIPS_PLAT_CLK, which the driver reads back from MC_CGM and the PLL before each MDIO transfer; its timeouts follow the core clock, read the same way, so the application may change the clocks after init. Stop the MAC with `nxp_mcxe_emac_stop()` first, and call `nxp_mcxe_emac_init()` again afterwards.
+The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) run from the reference clock pin, divided by 2 (25 MHz) at 100 Mbit/s and by 20 (2.5 MHz) at 10 Mbit/s; the timestamp clock (mux 9) runs from the same pin divided by 2 (25 MHz) at either speed. `DCM_GPR.DCMRWF1[MAC_CONF_SEL]` selects RMII before the EMAC is reset. The MDIO clock divider follows AIPS_PLAT_CLK, which the driver reads back from MC_CGM and the PLL before each MDIO transfer; its timeouts follow the core clock, read the same way, so the application may change the clocks after init. Stop the MAC with `nxp_mcxe_emac_stop()` first, and call `nxp_mcxe_emac_init()` again afterwards.
 
 | Define | Default | Notes |
 |---|---|---|
@@ -41,7 +41,7 @@ The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) and the timestamp cl
 | `NXP_MCXE_EMAC_IRQ` | `0` | `1`: the receive interrupt marks frames waiting, so `poll()` returns at once when there are none. Route EMAC IRQ 105 (the common line, which carries the DMA channel events) to `nxp_mcxe_emac_irq_handler()`. The transmit interrupt is not used. |
 | `NXP_MCXE_EMAC_IRQ_PRIO` | `0x80` | NVIC priority of the EMAC interrupt |
 | `NXP_MCXE_EMAC_RX_DESC` | `4` | receive descriptors, one 1536-byte buffer each. |
-| `NXP_MCXE_EMAC_TX_DESC` | `8` | transmit descriptors, one 1536-byte buffer each. |
+| `NXP_MCXE_EMAC_TX_DESC` | `8` | transmit descriptors, one 1536-byte buffer each; at most `NXP_MCXE_EMAC_TX_DESC - 1` frames are queued, so a full ring keeps one free. |
 | `NXP_MCXE_EMAC_PBL` | `8` | DMA burst length in beats. |
 | `NXP_MCXE_EMAC_SYSBUS` | `0x1001` | `DMA_SysBus_Mode`: fixed, address-aligned bursts (FB, AAL), slightly faster on transmit than the reset value 0 |
 | `NXP_MCXE_EMAC_TX_OSF` | `1` | transmit DMA operates on the second frame. |
