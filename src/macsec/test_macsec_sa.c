@@ -19,6 +19,11 @@
 #include <stdint.h>
 
 #include "macsec_sa.h"
+#ifdef WOLF_CRYPTO_CB
+#include <wolfssl/wolfcrypt/cryptocb.h>
+#include <wolfssl/wolfcrypt/error-crypt.h>
+#include <wolfssl/wolfcrypt/wc_port.h>
+#endif
 #include "macsec_test.h"
 
 #define BURST      8
@@ -77,6 +82,8 @@ static int test_in_order(void)
     fails += expect_true(macsec_tx_sc_next_pn(&tx, 0, &next_pn) == 0
                          && next_pn == (uint32_t)(BURST + 1),
                          "TX PN advanced past the burst");
+    macsec_tx_sc_free(&tx);
+    macsec_rx_sc_free(&rx);
     return fails;
 }
 
@@ -109,6 +116,8 @@ static int test_replay_window(void)
     fails += expect_true(
         macsec_rx(&rx, frames[0], lens[0], rec, sizeof(rec), &rlen)
             == MACSEC_RX_REPLAY, "PN 1 below window rejected");
+    macsec_tx_sc_free(&tx);
+    macsec_rx_sc_free(&rx);
     return fails;
 }
 
@@ -141,6 +150,8 @@ static int test_strict_mode(void)
     fails += expect_true(
         macsec_rx(&rx, frames[3], lens[3], rec, sizeof(rec), &rlen)
             == MACSEC_RX_OK, "newer PN 4 accepted");
+    macsec_tx_sc_free(&tx);
+    macsec_rx_sc_free(&rx);
     return fails;
 }
 
@@ -169,6 +180,8 @@ static int test_integrity_only(void)
         && rlen == sizeof(payload)
         && memcmp(rec, payload, sizeof(payload)) == 0,
         "integrity-only frame recovered");
+    macsec_tx_sc_free(&tx);
+    macsec_rx_sc_free(&rx);
     return fails;
 }
 
@@ -194,6 +207,8 @@ static int test_tamper(void)
     fails += expect_true(
         macsec_rx(&rx, frame, flen, rec, sizeof(rec), &rlen)
             == MACSEC_RX_AUTH_FAIL, "tampered frame -> AUTH_FAIL");
+    macsec_tx_sc_free(&tx);
+    macsec_rx_sc_free(&rx);
     return fails;
 }
 
@@ -216,6 +231,7 @@ static int test_pn_exhaustion(void)
         macsec_tx(&tx, DA, SA, payload, sizeof(payload), frame,
                   sizeof(frame), &flen) == MACSEC_RX_BAD_ARG,
         "transmit refused after PN exhaustion");
+    macsec_tx_sc_free(&tx);
     return fails;
 }
 
@@ -347,7 +363,7 @@ static int test_sci_demux(void)
                          "frame from another SCI is not accepted here");
 
     /* An AN this channel does not hold has no SA either. */
-    macsec_tx_sc_init(&tx_b);
+    macsec_tx_sc_free(&tx_b);
     macsec_tx_sc_set_key(&tx_b, SAK, 16, SCI, 2, 1, 0, 1, 1);
     fails += expect_true(protect_one(&tx_b, frame, &flen) == 0,
                          "AN 2 frame built");
@@ -411,6 +427,100 @@ static int test_per_sa_replay(void)
     return fails;
 }
 
+/* Re-installing a live AN with a new SAK must reschedule its cached key. */
+static int test_reinstall_same_an(void)
+{
+    struct macsec_tx_sc tx;
+    struct macsec_rx_sc rx_old;
+    struct macsec_rx_sc rx_new;
+    uint8_t frame[FRAME_CAP];
+    uint8_t rec[FRAME_CAP];
+    size_t  len = 0, rlen = 0;
+    int     fails = 0;
+
+    printf("Test 10: re-install of the same AN replaces the key\n");
+    macsec_tx_sc_init(&tx);
+    macsec_rx_sc_init(&rx_old);
+    macsec_rx_sc_init(&rx_new);
+    fails += expect_true(
+        macsec_tx_sc_set_key(&tx, SAK, 16, SCI, 0, 1, 0, 1, 1) == 0
+        && macsec_tx_sc_set_key(&tx, SAK2, 16, SCI, 0, 1, 0, 1, 1) == 0
+        && macsec_rx_sc_set_key(&rx_old, SAK, 16, SCI, 0, 1, 0, 0) == 0
+        && macsec_rx_sc_set_key(&rx_new, SAK, 16, SCI, 0, 1, 0, 0) == 0
+        && macsec_rx_sc_set_key(&rx_new, SAK2, 16, SCI, 0, 1, 0, 0) == 0,
+        "keys installed and re-installed");
+    fails += expect_true(protect_one(&tx, frame, &len) == 0,
+                         "frame protected after re-install");
+    fails += expect_true(macsec_rx(&rx_new, frame, len, rec, sizeof(rec),
+                         &rlen) == MACSEC_RX_OK,
+                         "receiver re-installed with the new SAK validates");
+    fails += expect_true(macsec_rx(&rx_old, frame, len, rec, sizeof(rec),
+                         &rlen) == MACSEC_RX_AUTH_FAIL,
+                         "receiver holding the old SAK rejects");
+    macsec_tx_sc_free(&tx);
+    macsec_rx_sc_free(&rx_old);
+    macsec_rx_sc_free(&rx_new);
+    return fails;
+}
+
+#ifdef WOLF_CRYPTO_CB
+#define TEST_DEVID 0x4D53
+
+static int g_gcm_calls;
+
+/* Count AES-GCM requests, then let wolfCrypt fall back to software. */
+static int count_gcm_cb(int devid, wc_CryptoInfo *info, void *ctx)
+{
+    (void)devid;
+    (void)ctx;
+    if (info->algo_type == WC_ALGO_TYPE_CIPHER
+        && info->cipher.type == WC_CIPHER_AES_GCM) {
+        g_gcm_calls++;
+    }
+    return CRYPTOCB_UNAVAILABLE;
+}
+
+static int test_devid(void)
+{
+    struct macsec_tx_sc tx;
+    struct macsec_rx_sc rx;
+    uint8_t frame[FRAME_CAP];
+    uint8_t rec[FRAME_CAP];
+    size_t  len = 0, rlen = 0;
+    int     fails = 0;
+
+    printf("Test 11: AES-GCM runs on the channel's crypto device\n");
+    if (wolfCrypt_Init() != 0) {
+        printf("  [FAIL] wolfCrypt_Init\n");
+        return 1;
+    }
+    if (wc_CryptoCb_RegisterDevice(TEST_DEVID, count_gcm_cb, NULL) != 0) {
+        printf("  [FAIL] register crypto device\n");
+        (void)wolfCrypt_Cleanup();
+        return 1;
+    }
+    macsec_tx_sc_init(&tx);
+    macsec_rx_sc_init(&rx);
+    macsec_tx_sc_set_devid(&tx, TEST_DEVID);
+    macsec_rx_sc_set_devid(&rx, TEST_DEVID);
+    fails += expect_true(
+        macsec_tx_sc_set_key(&tx, SAK, 16, SCI, 0, 1, 0, 1, 1) == 0
+        && macsec_rx_sc_set_key(&rx, SAK, 16, SCI, 0, 1, 0, 0) == 0,
+        "keys installed on the device");
+    g_gcm_calls = 0;
+    fails += expect_true(protect_one(&tx, frame, &len) == 0
+                         && g_gcm_calls == 1, "transmit used the device");
+    fails += expect_true(macsec_rx(&rx, frame, len, rec, sizeof(rec), &rlen)
+                         == MACSEC_RX_OK && g_gcm_calls == 2,
+                         "receive used the device");
+    macsec_tx_sc_free(&tx);
+    macsec_rx_sc_free(&rx);
+    wc_CryptoCb_UnRegisterDevice(TEST_DEVID);
+    (void)wolfCrypt_Cleanup();
+    return fails;
+}
+#endif
+
 int main(void)
 {
     int fails = 0;
@@ -425,6 +535,10 @@ int main(void)
     fails += test_two_key_window();
     fails += test_sci_demux();
     fails += test_per_sa_replay();
+    fails += test_reinstall_same_an();
+#ifdef WOLF_CRYPTO_CB
+    fails += test_devid();
+#endif
 
     printf("\n%s: macsec_sa (%d failure%s)\n",
            fails == 0 ? "PASS" : "FAIL", fails, fails == 1 ? "" : "s");

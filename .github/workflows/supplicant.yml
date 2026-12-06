@@ -11,6 +11,10 @@ on:
       - 'tools/wolfsta/**'
       - 'src/macsec/**'
       - 'tools/macsec/**'
+      - 'src/wolfip.c'
+      - 'wolfip.h'
+      - 'src/port/posix/tap_linux.c'
+      - 'src/test/test_macsec_link.c'
       - 'Makefile'
       - '.github/workflows/supplicant.yml'
   pull_request:
@@ -21,6 +25,10 @@ on:
       - 'tools/wolfsta/**'
       - 'src/macsec/**'
       - 'tools/macsec/**'
+      - 'src/wolfip.c'
+      - 'wolfip.h'
+      - 'src/port/posix/tap_linux.c'
+      - 'src/test/test_macsec_link.c'
       - 'Makefile'
       - '.github/workflows/supplicant.yml'
 
@@ -189,6 +197,13 @@ jobs:
         if: steps.macsec.outputs.available == 'yes'
         run: sudo bash tools/macsec/run_macsec_static_test.sh
 
+      # wolfIP datapath with a static SAK vs a kernel macsec0: ping + TCP.
+      - name: MACsec datapath kernel interop
+        if: steps.macsec.outputs.available == 'yes'
+        run: |
+          make build/test-macsec-link
+          sudo bash tools/macsec/run_macsec_link_test.sh
+
       # Best-effort: the control-plane interop against wpa_supplicant needs
       # both the kernel macsec module and wpa_supplicant, neither guaranteed
       # on a hosted runner. The adapter itself is already covered by the
@@ -213,6 +228,14 @@ jobs:
           sudo sysctl vm.mmap_rnd_bits=28 || true
           make clean
           make supplicant-tests-sanitize
+
+      - name: MACsec SA and MKA adapter tests without the AES cache
+        run: |
+          make clean
+          make build/test-macsec-sa build/test-macsec-mka \
+            EXTRA_CFLAGS=-DMACSEC_NO_AES_CACHE
+          ./build/test-macsec-sa
+          ./build/test-macsec-mka
 
       # Hard gate: short libFuzzer smoke over the SecY receive path. Needs
       # clang for -fsanitize=fuzzer.

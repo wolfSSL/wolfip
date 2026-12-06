@@ -201,6 +201,7 @@ Module how-tos:
 - [TLS over wolfIP](docs/tls_howto.md): running wolfSSL/TLS on wolfIP sockets, the I/O-callback bridge, and non-blocking handshakes
 - [HTTP/HTTPS server](docs/http_server_howto.md): the `src/http/` server module, handler registration, and enabling HTTPS
 - [IPsec ESP](docs/ipsec_esp_howto.md): securing traffic with ESP transport mode, SA setup, and Linux `ip xfrm` interop
+- [MACsec](docs/macsec_howto.md): protecting an Ethernet interface with IEEE 802.1AE static keys, and Linux `macsec` interop
 - [wolfGuard (FIPS WireGuard)](docs/wolfguard_howto.md): the in-stack WireGuard tunnel, peer/key setup, and kernel interop
 - [TFTP](docs/tftp_howto.md): the TFTP client/server module, callback wiring, and the firmware-download pattern
 - [DHCP & DNS clients](docs/dhcp_dns_howto.md): acquiring a lease, resolving names, and the poll-loop lifecycle

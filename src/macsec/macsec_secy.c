@@ -20,8 +20,7 @@
  */
 
 #include "macsec_secy.h"
-#include "supplicant_features.h"
-#include "wpa_crypto.h"          /* wpa_secure_zero */
+#include "../wolfip_zero.h"
 
 #include <string.h>
 
@@ -48,6 +47,24 @@ static void macsec_build_nonce(uint8_t nonce[MACSEC_GCM_NONCE_LEN],
     nonce[9]  = (uint8_t)((pn >> 16) & 0xFFU);
     nonce[10] = (uint8_t)((pn >>  8) & 0xFFU);
     nonce[11] = (uint8_t)(pn & 0xFFU);
+}
+
+int macsec_aes_init(Aes *aes, const uint8_t *sak, size_t sak_len, int devid)
+{
+    int ret;
+
+    if (aes == NULL || sak == NULL
+        || (sak_len != MACSEC_KEY_LEN_128 && sak_len != MACSEC_KEY_LEN_256)) {
+        return BAD_FUNC_ARG;
+    }
+    ret = wc_AesInit(aes, NULL, devid);
+    if (ret == 0) {
+        ret = wc_AesGcmSetKey(aes, sak, (word32)sak_len);
+        if (ret != 0) {
+            wc_AesFree(aes);
+        }
+    }
+    return ret;
 }
 
 int macsec_sectag_build(uint8_t *out, size_t out_cap,
@@ -137,11 +154,10 @@ int macsec_sectag_parse(const uint8_t *in, size_t in_len,
     return 0;
 }
 
-int macsec_protect(const struct macsec_protect_params *p,
-                   const uint8_t *payload, size_t payload_len,
-                   uint8_t *out, size_t out_cap, size_t *out_len)
+int macsec_protect_aes(const struct macsec_protect_params *p, Aes *aes,
+                       const uint8_t *payload, size_t payload_len,
+                       uint8_t *out, size_t out_cap, size_t *out_len)
 {
-    Aes     aes;
     uint8_t nonce[MACSEC_GCM_NONCE_LEN];
     uint8_t tag[MACSEC_ICV_LEN];
     size_t  sectag_len;
@@ -152,13 +168,11 @@ int macsec_protect(const struct macsec_protect_params *p,
     int     ret;
     int     built;
 
-    if (p == NULL || payload == NULL || out == NULL || out_len == NULL) {
+    if (p == NULL || aes == NULL || payload == NULL || out == NULL
+        || out_len == NULL) {
         return BAD_FUNC_ARG;
     }
-    if (p->da == NULL || p->sa == NULL || p->sci == NULL || p->sak == NULL) {
-        return BAD_FUNC_ARG;
-    }
-    if (p->sak_len != MACSEC_KEY_LEN_128 && p->sak_len != MACSEC_KEY_LEN_256) {
+    if (p->da == NULL || p->sa == NULL || p->sci == NULL) {
         return BAD_FUNC_ARG;
     }
     if (p->encrypt && !macsec_offset_valid(p->conf_offset)) {
@@ -204,43 +218,51 @@ int macsec_protect(const struct macsec_protect_params *p,
 
     macsec_build_nonce(nonce, p->sci, p->pn);
 
-    ret = wc_AesInit(&aes, NULL, INVALID_DEVID);
-    if (ret != 0) {
-        return ret;
-    }
-    ret = wc_AesGcmSetKey(&aes, p->sak, (word32)p->sak_len);
-    if (ret != 0) {
-        wc_AesFree(&aes);
-        return ret;
-    }
-    ret = wc_AesGcmEncrypt(&aes,
+    ret = wc_AesGcmEncrypt(aes,
                            out + hdr_len + cleartext_len,
                            payload + cleartext_len, (word32)enc_len,
                            nonce, MACSEC_GCM_NONCE_LEN,
                            tag, MACSEC_ICV_LEN,
                            out, (word32)(hdr_len + cleartext_len));
-    wc_AesFree(&aes);
     if (ret != 0) {
-        wpa_secure_zero(nonce, sizeof(nonce));
+        wolfIP_force_zero(nonce, sizeof(nonce));
         return ret;
     }
 
     memcpy(out + hdr_len + payload_len, tag, MACSEC_ICV_LEN);
     *out_len = total;
 
-    wpa_secure_zero(nonce, sizeof(nonce));
-    wpa_secure_zero(tag, sizeof(tag));
+    wolfIP_force_zero(nonce, sizeof(nonce));
+    wolfIP_force_zero(tag, sizeof(tag));
     return 0;
 }
 
-int macsec_validate(const struct macsec_validate_params *p,
-                    const uint8_t *frame, size_t frame_len,
-                    uint8_t *out_payload, size_t out_cap,
-                    size_t *out_payload_len,
-                    struct macsec_sectag *out_tag)
+int macsec_protect(const struct macsec_protect_params *p,
+                   const uint8_t *payload, size_t payload_len,
+                   uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    Aes aes;
+    int ret;
+
+    if (p == NULL || p->sak == NULL) {
+        return BAD_FUNC_ARG;
+    }
+    ret = macsec_aes_init(&aes, p->sak, p->sak_len, INVALID_DEVID);
+    if (ret == 0) {
+        ret = macsec_protect_aes(p, &aes, payload, payload_len, out, out_cap,
+                                 out_len);
+        wc_AesFree(&aes);
+    }
+    return ret;
+}
+
+int macsec_validate_aes(const struct macsec_validate_params *p, Aes *aes,
+                        const uint8_t *frame, size_t frame_len,
+                        uint8_t *out_payload, size_t out_cap,
+                        size_t *out_payload_len,
+                        struct macsec_sectag *out_tag)
 {
     struct macsec_sectag tag;
-    Aes            aes;
     uint8_t        nonce[MACSEC_GCM_NONCE_LEN];
     const uint8_t *sci;
     const uint8_t *icv;
@@ -251,13 +273,8 @@ int macsec_validate(const struct macsec_validate_params *p,
     int     encrypted;
     int     ret;
 
-    if (p == NULL || frame == NULL || out_payload == NULL
+    if (p == NULL || aes == NULL || frame == NULL || out_payload == NULL
         || out_payload_len == NULL || out_tag == NULL) {
-        return BAD_FUNC_ARG;
-    }
-    if (p->sak == NULL
-        || (p->sak_len != MACSEC_KEY_LEN_128
-            && p->sak_len != MACSEC_KEY_LEN_256)) {
         return BAD_FUNC_ARG;
     }
     if (!macsec_offset_valid(p->conf_offset)) {
@@ -332,29 +349,19 @@ int macsec_validate(const struct macsec_validate_params *p,
     }
 
     /* Copy the cleartext prefix; AAD is frame[0 .. hdr_len + cleartext_len). */
-    memcpy(out_payload, frame + hdr_len, cleartext_len);
+    memmove(out_payload, frame + hdr_len, cleartext_len);
 
     macsec_build_nonce(nonce, sci, tag.pn);
 
-    ret = wc_AesInit(&aes, NULL, INVALID_DEVID);
-    if (ret != 0) {
-        return ret;
-    }
-    ret = wc_AesGcmSetKey(&aes, p->sak, (word32)p->sak_len);
-    if (ret != 0) {
-        wc_AesFree(&aes);
-        return ret;
-    }
-    ret = wc_AesGcmDecrypt(&aes,
+    ret = wc_AesGcmDecrypt(aes,
                            out_payload + cleartext_len,
                            frame + hdr_len + cleartext_len, (word32)enc_len,
                            nonce, MACSEC_GCM_NONCE_LEN,
                            icv, MACSEC_ICV_LEN,
                            frame, (word32)(hdr_len + cleartext_len));
-    wc_AesFree(&aes);
-    wpa_secure_zero(nonce, sizeof(nonce));
+    wolfIP_force_zero(nonce, sizeof(nonce));
     if (ret != 0) {
-        wpa_secure_zero(out_payload, sd_len);
+        wolfIP_force_zero(out_payload, sd_len);
         /* Report a forged frame and a failing crypto backend differently: an
          * MKA-driven caller counts the first against the peer and may tear
          * the Connectivity Association down over it. */
@@ -364,4 +371,25 @@ int macsec_validate(const struct macsec_validate_params *p,
     *out_payload_len = sd_len;
     memcpy(out_tag, &tag, sizeof(tag));
     return 0;
+}
+
+int macsec_validate(const struct macsec_validate_params *p,
+                    const uint8_t *frame, size_t frame_len,
+                    uint8_t *out_payload, size_t out_cap,
+                    size_t *out_payload_len,
+                    struct macsec_sectag *out_tag)
+{
+    Aes aes;
+    int ret;
+
+    if (p == NULL || p->sak == NULL) {
+        return BAD_FUNC_ARG;
+    }
+    ret = macsec_aes_init(&aes, p->sak, p->sak_len, INVALID_DEVID);
+    if (ret == 0) {
+        ret = macsec_validate_aes(p, &aes, frame, frame_len, out_payload,
+                                  out_cap, out_payload_len, out_tag);
+        wc_AesFree(&aes);
+    }
+    return ret;
 }

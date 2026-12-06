@@ -1913,6 +1913,108 @@ static void esp_test_seed_arp(struct wolfIP *s, unsigned int if_idx, ip4 ip)
     memcpy(s->arp.neighbors[0].mac, fake_mac, 6);
 }
 
+/* Wraps a UDP packet of ip_len bytes from T_SRC to T_DST, returns its length
+ * after esp_transport_wrap(). */
+static uint32_t esp_test_wrapped_len(uint32_t ip_len)
+{
+    static uint8_t buf[LINK_MTU + 256];
+    static uint8_t payload[LINK_MTU];
+    uint32_t frame_len;
+    uint16_t len;
+
+    frame_len = build_ip_packet(buf, sizeof(buf), WI_IPPROTO_UDP, payload,
+                                (uint16_t)(ip_len - IP_HEADER_LEN));
+    len = (uint16_t)(frame_len - ETH_HEADER_LEN);
+    ck_assert_int_eq(esp_transport_wrap((struct wolfIP_ip_packet *)buf, &len),
+                     0);
+    return len;
+}
+
+/* esp_ip_mtu() is the largest packet that fits once wrapped, with a CBC SA
+ * (block padding) and a GMAC SA (4-byte alignment). */
+START_TEST(test_esp_ip_mtu_largest_wrapped_fit)
+{
+    uint32_t mtu;
+
+    esp_setup();
+    esp_add_cbc_test_sas();
+    mtu = esp_ip_mtu(atoip4(T_SRC), atoip4(T_DST), IP_MTU_MAX);
+    ck_assert_uint_le(esp_test_wrapped_len(mtu), IP_MTU_MAX);
+    ck_assert_uint_gt(esp_test_wrapped_len(mtu + 1), IP_MTU_MAX);
+
+    esp_setup();
+    ck_assert_int_eq(wolfIP_esp_sa_new_gcm(0, (uint8_t *)spi_rt,
+                     atoip4(T_SRC), atoip4(T_DST), ESP_ENC_GCM_RFC4543,
+                     (uint8_t *)k_aes256_gcm, sizeof(k_aes256_gcm)), 0);
+    mtu = esp_ip_mtu(atoip4(T_SRC), atoip4(T_DST), IP_MTU_MAX);
+    ck_assert_uint_le(esp_test_wrapped_len(mtu), IP_MTU_MAX);
+    ck_assert_uint_gt(esp_test_wrapped_len(mtu + 1), IP_MTU_MAX);
+}
+END_TEST
+
+/* An SA to T_DST caps the TCP MSS and UDP and ICMP sendto at the ESP-aware IP
+ * MTU, one byte more fails; a non-ethernet link keeps its full IP MTU. */
+START_TEST(test_socket_mtu_reserves_esp_overhead)
+{
+    static uint8_t payload[LINK_MTU];
+    struct wolfIP s;
+    struct tsocket *ts;
+    struct wolfIP_sockaddr_in sin;
+    uint32_t ip_mtu;
+    uint32_t max_udp;
+    int udp_sd;
+    int icmp_sd;
+
+    wolfIP_init(&s);
+    esp_setup();
+    esp_add_cbc_test_sas();
+    wolfIP_ipconfig_set(&s, atoip4(T_SRC), 0xFFFFFF00U, 0);
+    wolfIP_ll_at(&s, 0)->send = esp_test_mock_send;
+    ip_mtu = esp_ip_mtu(atoip4(T_SRC), atoip4(T_DST), wolfIP_ip_mtu(&s, 0));
+    ck_assert_uint_lt(ip_mtu, wolfIP_ip_mtu(&s, 0));
+
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->S = &s;
+    ts->proto = WI_IPPROTO_TCP;
+    ts->local_ip = atoip4(T_SRC);
+    ts->remote_ip = atoip4(T_DST);
+    ck_assert_uint_eq(wolfIP_socket_tcp_mss(ts),
+                      ip_mtu - IP_HEADER_LEN - TCP_HEADER_LEN);
+
+    udp_sd = wolfIP_sock_socket(&s, AF_INET, IPSTACK_SOCK_DGRAM,
+                                WI_IPPROTO_UDP);
+    ck_assert_int_gt(udp_sd, 0);
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_port = ee16(1234);
+    sin.sin_addr.s_addr = ee32(atoip4(T_DST));
+    max_udp = ip_mtu - IP_HEADER_LEN - UDP_HEADER_LEN;
+    ck_assert_int_eq(wolfIP_sock_sendto(&s, udp_sd, payload, max_udp + 1, 0,
+                     (struct wolfIP_sockaddr *)&sin, sizeof(sin)), -1);
+    ck_assert_int_eq(wolfIP_sock_sendto(&s, udp_sd, payload, max_udp, 0,
+                     (struct wolfIP_sockaddr *)&sin, sizeof(sin)),
+                     (int)max_udp);
+
+    icmp_sd = wolfIP_sock_socket(&s, AF_INET, IPSTACK_SOCK_DGRAM,
+                                 WI_IPPROTO_ICMP);
+    ck_assert_int_gt(icmp_sd, 0);
+    payload[0] = ICMP_ECHO_REQUEST;
+    ck_assert_int_eq(wolfIP_sock_sendto(&s, icmp_sd, payload,
+                     ip_mtu - IP_HEADER_LEN + 1, 0,
+                     (struct wolfIP_sockaddr *)&sin, sizeof(sin)),
+                     -WOLFIP_EINVAL);
+    ck_assert_int_eq(wolfIP_sock_sendto(&s, icmp_sd, payload,
+                     ip_mtu - IP_HEADER_LEN, 0,
+                     (struct wolfIP_sockaddr *)&sin, sizeof(sin)),
+                     (int)(ip_mtu - IP_HEADER_LEN));
+
+    wolfIP_ll_at(&s, 0)->non_ethernet = 1;
+    ck_assert_uint_eq(wolfIP_ip_mtu_to(&s, 0, atoip4(T_SRC), atoip4(T_DST)),
+                      wolfIP_ip_mtu(&s, 0));
+}
+END_TEST
+
 /* Regression: tcp_send_empty_immediate must ESP-wrap outbound frames when
  * an outbound SA exists.  Without the fix the fallback path calls
  * wolfIP_ll_send_frame directly, leaking plaintext TCP ACKs. */
@@ -2733,6 +2835,12 @@ static Suite *esp_suite(void)
     tcase_add_test(tc, test_wrap_no_matching_sa);
     tcase_add_test(tc, test_wrap_rejects_ip_len_below_header);
     tcase_add_test(tc, test_wrap_preserves_ip_options);
+    suite_add_tcase(s, tc);
+
+    /* Datagram sizing with an outbound SA */
+    tc = tcase_create("mtu");
+    tcase_add_test(tc, test_esp_ip_mtu_largest_wrapped_fit);
+    tcase_add_test(tc, test_socket_mtu_reserves_esp_overhead);
     suite_add_tcase(s, tc);
 
     /* TCP immediate-send ESP regression */

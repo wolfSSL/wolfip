@@ -121,6 +121,11 @@ The application never sees ESP. You install SAs once at startup, then use
 ordinary `wolfIP_sock_*` calls (or the BSD wrapper). Encryption happens
 transparently inside `wolfIP_poll()`.
 
+An outbound SA also lowers the packet size the stack uses for its `{src, dst}`
+pair: the TCP MSS and the largest UDP or ICMP datagram that
+`wolfIP_sock_sendto()` accepts leave room for the ESP header, padding and ICV,
+so a wrapped packet still fits the link MTU.
+
 ## 4. The SA API
 
 All functions are declared in `wolfesp.h`. Initialise the subsystem once, then

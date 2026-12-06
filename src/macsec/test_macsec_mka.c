@@ -140,6 +140,8 @@ static int test_rekey_and_retire(void)
                          == 0, "transmit SA installed under AN 0");
     fails += expect_true(mka_wolfmka_installed(&m) == 0,
                          "not reported installed before transmit is enabled");
+    fails += expect_true(!tx_works(&tx),
+                         "nothing is protected before transmit is enabled");
     fails += expect_true(ops->install_rx_sa(ctx, PEER_SCI, 0, 1, SAK_A, 16)
                          == 0, "receive SA installed under AN 0");
     fails += expect_true(ops->enable_transmit(ctx, 0, true) == 0,
@@ -227,7 +229,13 @@ static int test_replay_policy(void)
     fails += expect_true(ops->set_lowest_pn(ops->ctx, PEER_SCI, 0,
                          (uint64_t)MACSEC_PN_MAX + 1U) != 0,
                          "a packet number beyond 32 bits is refused");
+    fails += expect_true(ops->install_tx_sa(ops->ctx, OUR_SCI, 0, 1, SAK_A, 16)
+                         == 0 && tx.in_use == 1, "transmit SA installed");
     mka_wolfmka_free(&m);
+    fails += expect_true(tx.in_use == 0 && tx.sa[0].in_use == 0,
+                         "teardown frees the transmit channel it keyed");
+    fails += expect_true(rx.in_use == 0 && rx.sa[0].in_use == 0,
+                         "teardown frees the receive channel it keyed");
     return fails;
 }
 

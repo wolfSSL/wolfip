@@ -70,11 +70,22 @@ extern "C" {
 #error "MACSEC_SA_PER_SC must be 1..4: the Association Number is two bits wide"
 #endif
 
+/* An SA's SAK, scheduled for GCM at install. MACSEC_NO_AES_CACHE keeps the
+ * raw SAK instead and schedules it for every frame, trading CPU for RAM. */
+struct macsec_sa_key {
+#ifdef MACSEC_NO_AES_CACHE
+    uint8_t  sak[MACSEC_KEY_LEN_MAX];
+    size_t   sak_len;
+    int      devid;
+#else
+    Aes      aes;
+#endif
+};
+
 /* One transmit Secure Association: a SAK under one Association Number, with
  * its own packet-number counter. */
 struct macsec_tx_sa {
-    uint8_t  sak[MACSEC_KEY_LEN_MAX];
-    size_t   sak_len;                  /* 16 or 32; 0 = slot free            */
+    struct macsec_sa_key key;
     uint32_t next_pn;                  /* next packet number to transmit     */
     uint8_t  an;                       /* Association Number                 */
     uint8_t  in_use;
@@ -84,8 +95,7 @@ struct macsec_tx_sa {
  * its own replay window. Per-SA rather than per-SC because two keys are live
  * across a rekey and each carries an independent PN sequence. */
 struct macsec_rx_sa {
-    uint8_t  sak[MACSEC_KEY_LEN_MAX];
-    size_t   sak_len;
+    struct macsec_sa_key key;
     uint32_t lowest_pn;                /* replay window lower bound          */
     uint8_t  an;
     uint8_t  in_use;
@@ -98,12 +108,14 @@ struct macsec_rx_sa {
 struct macsec_tx_sc {
     struct macsec_tx_sa sa[MACSEC_SA_PER_SC];
     size_t   conf_offset;              /* 0/30/50                            */
+    int      devid;                    /* crypto device, if devid_set        */
     uint8_t  sci[MACSEC_SCI_LEN];      /* our SCI                            */
     uint8_t  active_an;                /* AN currently protecting traffic    */
     uint8_t  active;                   /* 1 when active_an names a live SA   */
     uint8_t  encrypt;                  /* 1 = confidentiality, 0 = integrity */
     uint8_t  include_sci;              /* set SC bit / include SCI in SecTAG */
     uint8_t  in_use;                   /* at least one SA installed          */
+    uint8_t  devid_set;
 };
 
 /* Receive Secure Channel: one peer's SCI and the SAs installed under it. A
@@ -114,17 +126,32 @@ struct macsec_rx_sc {
     struct macsec_rx_sa sa[MACSEC_SA_PER_SC];
     size_t   conf_offset;
     uint32_t replay_window;            /* frames of reorder tolerated        */
+    int      devid;
     uint8_t  sci[MACSEC_SCI_LEN];      /* peer SCI                           */
     uint8_t  replay_protect;
     uint8_t  in_use;                   /* at least one SA installed          */
+    uint8_t  devid_set;
 };
 
 /* Ready a Secure Channel for use. A channel must be initialised (or be
  * zero-initialised storage) before its first macsec_*_sc_set_key(), since
  * installing a key inspects the channel's existing Secure Associations to
- * pick a slot. */
+ * pick a slot. A channel that holds keys is reset with macsec_*_sc_free(). */
+#ifdef MACSEC_NO_AES_CACHE
+/* Separate link names make a build that mixes both layouts fail to link. */
+#define macsec_tx_sc_init macsec_tx_sc_init_nocache
+#define macsec_rx_sc_init macsec_rx_sc_init_nocache
+#define macsec_tx         macsec_tx_nocache
+#define macsec_rx         macsec_rx_nocache
+#endif
+
 void macsec_tx_sc_init(struct macsec_tx_sc *sc);
 void macsec_rx_sc_init(struct macsec_rx_sc *sc);
+
+/* Run the channel's AES-GCM on wolfCrypt crypto device devid instead of in
+ * software for keys installed later. sc_init and sc_free clear it. */
+void macsec_tx_sc_set_devid(struct macsec_tx_sc *sc, int devid);
+void macsec_rx_sc_set_devid(struct macsec_rx_sc *sc, int devid);
 
 /* Install a SAK on the transmit SC under Association Number an. initial_pn is
  * normally 1 (PN 0 is invalid). encrypt selects confidentiality vs
@@ -132,7 +159,8 @@ void macsec_rx_sc_init(struct macsec_rx_sc *sc);
  * the active one; a later install does not steal the active AN, so a rekey
  * keeps transmitting on the old key until macsec_tx_sc_set_active() moves it.
  * Returns 0 on success, MACSEC_RX_BAD_ARG on a bad argument or a full channel
- * (more than MACSEC_SA_PER_SC keys live at once). */
+ * (more than MACSEC_SA_PER_SC keys live at once), MACSEC_RX_CRYPTO_ERR when
+ * the key cannot be scheduled. A failed re-install leaves that AN deleted. */
 int macsec_tx_sc_set_key(struct macsec_tx_sc *sc,
                          const uint8_t *sak, size_t sak_len,
                          const uint8_t sci[MACSEC_SCI_LEN], uint8_t an,
@@ -144,7 +172,9 @@ int macsec_tx_sc_set_key(struct macsec_tx_sc *sc,
  * out-of-order frames tolerated below the highest accepted PN. Note the
  * window is a sliding low-water mark, not a bitmap: a duplicate inside a
  * non-zero window is accepted, which 802.1AE permits. Returns 0 on success,
- * MACSEC_RX_BAD_ARG on a bad argument or a full channel. */
+ * MACSEC_RX_BAD_ARG on a bad argument or a full channel, MACSEC_RX_CRYPTO_ERR
+ * when the key cannot be scheduled. A failed re-install leaves that AN
+ * deleted. */
 int macsec_rx_sc_set_key(struct macsec_rx_sc *sc,
                          const uint8_t *sak, size_t sak_len,
                          const uint8_t peer_sci[MACSEC_SCI_LEN], uint8_t an,
@@ -182,7 +212,7 @@ int macsec_tx_sc_next_pn(const struct macsec_tx_sc *sc, uint8_t an,
 int macsec_rx_sc_set_lowest_pn(struct macsec_rx_sc *sc, uint8_t an,
                                uint32_t lowest_pn);
 
-/* Scrub every SA on a channel and leave it inert. */
+/* Release and scrub every SA on a channel, leaving it as sc_init does. */
 void macsec_tx_sc_free(struct macsec_tx_sc *sc);
 void macsec_rx_sc_free(struct macsec_rx_sc *sc);
 
@@ -199,9 +229,9 @@ int macsec_tx(struct macsec_tx_sc *sc,
 
 /* Validate a received MACsec frame against the SA its SecTAG names and
  * enforce that SA's replay window. On success the recovered MSDU is written
- * to out and *out_len set. Returns MACSEC_RX_OK, MACSEC_RX_AUTH_FAIL,
- * MACSEC_RX_REPLAY, MACSEC_RX_NO_SA, MACSEC_RX_CRYPTO_ERR or
- * MACSEC_RX_BAD_ARG. */
+ * to out, placed as for macsec_validate(), and *out_len set. Returns
+ * MACSEC_RX_OK, MACSEC_RX_AUTH_FAIL, MACSEC_RX_REPLAY, MACSEC_RX_NO_SA,
+ * MACSEC_RX_CRYPTO_ERR or MACSEC_RX_BAD_ARG. */
 int macsec_rx(struct macsec_rx_sc *sc,
               const uint8_t *frame, size_t frame_len,
               uint8_t *out, size_t out_cap, size_t *out_len);

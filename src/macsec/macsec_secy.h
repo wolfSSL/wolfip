@@ -37,6 +37,12 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#if !defined(WOLFSSL_USER_SETTINGS) && !defined(WOLFSSL_NO_OPTIONS_H)
+#include <wolfssl/options.h>
+#endif
+#include <wolfssl/wolfcrypt/settings.h>
+#include <wolfssl/wolfcrypt/aes.h>
+
 #include "macsec_crypto.h"       /* key/SCI/ICV sizes */
 
 #ifdef __cplusplus
@@ -137,7 +143,8 @@ int macsec_protect(const struct macsec_protect_params *p,
  * Secure Data || ICV. On success the recovered user MSDU (starting at the
  * original EtherType) is written to out_payload, *out_payload_len set, the
  * decoded SecTAG returned via *out_tag (for PN / AN / replay handling by the
- * caller).
+ * caller). out_payload may point at the Secure Data in frame to decrypt in
+ * place; it must not otherwise overlap frame.
  *
  * The Secure Data length comes from the SecTAG's SL field when that is
  * non-zero, so padding a MAC added to reach the 60-octet Ethernet minimum is
@@ -151,6 +158,23 @@ int macsec_validate(const struct macsec_validate_params *p,
                     uint8_t *out_payload, size_t out_cap,
                     size_t *out_payload_len,
                     struct macsec_sectag *out_tag);
+
+/* Initialise aes and schedule sak (16 or 32 octets) for GCM on crypto device
+ * devid (INVALID_DEVID for software). The caller frees it with wc_AesFree().
+ * Returns 0 on success, BAD_FUNC_ARG or the wolfCrypt error otherwise. */
+int macsec_aes_init(Aes *aes, const uint8_t *sak, size_t sak_len,
+                    int devid);
+
+/* As macsec_protect() and macsec_validate(), with the SAK already scheduled
+ * in aes by macsec_aes_init(); p->sak and p->sak_len are not used. */
+int macsec_protect_aes(const struct macsec_protect_params *p, Aes *aes,
+                       const uint8_t *payload, size_t payload_len,
+                       uint8_t *out, size_t out_cap, size_t *out_len);
+int macsec_validate_aes(const struct macsec_validate_params *p, Aes *aes,
+                        const uint8_t *frame, size_t frame_len,
+                        uint8_t *out_payload, size_t out_cap,
+                        size_t *out_payload_len,
+                        struct macsec_sectag *out_tag);
 
 #ifdef __cplusplus
 }

@@ -1753,6 +1753,7 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_core, test_sock_sendto_packet_writes_raw_frame);
     tcase_add_test(tc_core, test_sock_sendto_packet_with_sll_updates_dst_mac);
     tcase_add_test(tc_core, test_sock_sendto_packet_too_small);
+    tcase_add_test(tc_core, test_sock_sendto_packet_above_mtu);
     tcase_add_test(tc_core, test_sock_sendto_packet_invalid_fd);
 #endif
     tcase_add_test(tc_core, test_sock_recvfrom_tcp_not_established);
@@ -2284,7 +2285,7 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_proto, test_vlan_tx_pcp_and_dei_encoded);
     tcase_add_test(tc_proto, test_vlan_tx_vid_zero_priority_tag);
     tcase_add_test(tc_proto, test_vlan_tx_vid_4094_encoded);
-    tcase_add_test(tc_proto, test_vlan_tx_oversize_rejected);
+    tcase_add_test(tc_proto, test_vlan_tx_oversize_dropped);
     tcase_add_test(tc_proto, test_vlan_tx_runt_rejected);
     tcase_add_test(tc_proto, test_vlan_rx_tagged_match_delivered);
     tcase_add_test(tc_proto, test_vlan_udp_closed_port_sends_port_unreachable);

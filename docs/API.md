@@ -20,6 +20,7 @@ wolfIP is a minimal TCP/IP stack designed for resource-constrained embedded syst
   - UDP (RFC 768) - unicast, optional IPv4 multicast with `IP_MULTICAST`
   - TCP (RFC 793) with options (Timestamps, MSS)
   - IPsec ESP (RFC 4303) - transport mode, manual keying, with `WOLFIP_ESP`
+  - MACsec (IEEE 802.1AE) - static keys, with `WOLFIP_ENABLE_MACSEC`
 
 ## Module How-To Guides
 
@@ -29,6 +30,7 @@ features have dedicated getting-started guides:
 - [TLS over wolfIP](tls_howto.md) — running wolfSSL/TLS on wolfIP sockets (`WOLFSSL_WOLFIP`), the I/O-callback bridge, and non-blocking handshakes.
 - [HTTP/HTTPS server](http_server_howto.md) — the `src/http/` server module (`WOLFIP_ENABLE_HTTP`), handler registration, and enabling HTTPS via a `WOLFSSL_CTX`.
 - [IPsec ESP how-to](ipsec_esp_howto.md) — build with `WOLFIP_ESP`, install Security Associations, and interoperate with Linux `ip xfrm`.
+- [MACsec how-to](macsec_howto.md) - attach an 802.1AE SecY to an Ethernet interface (`WOLFIP_ENABLE_MACSEC`), install and rotate static keys, and interoperate with Linux `ip macsec`.
 - [wolfGuard (FIPS WireGuard)](wolfguard_howto.md) — the in-stack WireGuard tunnel (`WOLFGUARD`), peer/key setup, and kernel interop.
 - [TFTP how-to](tftp_howto.md) — the callback-driven, allocation-free TFTP client/server in `src/tftp/`, including the firmware-download pattern.
 - [DHCP & DNS clients](dhcp_dns_howto.md) — acquiring a lease, resolving names with `nslookup`, and the poll-loop lifecycle.
@@ -268,7 +270,7 @@ int wolfIP_mtu_set(struct wolfIP *s, unsigned int if_idx, uint32_t mtu);
 int wolfIP_mtu_get(struct wolfIP *s, unsigned int if_idx, uint32_t *mtu);
 ```
 Access the link-layer descriptor(s) that should be wired to hardware drivers. `_ex` returns `NULL` if `if_idx` exceeds `WOLFIP_MAX_INTERFACES`.
-`wolfIP_mtu_set()` updates the effective per-interface MTU, treating `0` as the default `LINK_MTU` and clamping to `[LINK_MTU_MIN, LINK_MTU]`. `wolfIP_mtu_get()` returns the effective MTU currently used by the stack.
+`wolfIP_mtu_set()` updates the effective per-interface MTU, treating `0` as the default `LINK_MTU` and clamping to `[LINK_MTU_MIN, LINK_MTU]`. `wolfIP_mtu_get()` returns the effective MTU currently used by the stack. With a MACsec SecY attached it reports the link MTU, capped at 1514, minus `WOLFIP_MACSEC_OVERHEAD`, while `wolfIP_mtu_set()` still takes the link MTU. A frame queued before the MTU was lowered and now above it is dropped instead of sent; a TCP connection keeps the MSS it was opened with.
 For `non_ethernet` devices this value remains the internal frame budget; the maximum IP bytes handed to the driver are reduced by `ETH_HEADER_LEN` when Ethernet support is compiled in.
 - Returns: `wolfIP_getdev()`/`wolfIP_getdev_ex()` return a pointer to the link-layer descriptor or `NULL` on invalid interface index; `wolfIP_mtu_set()` returns `0` on success or a negative error code on failure; `wolfIP_mtu_get()` returns `0` on success or a negative error code on failure and stores the effective MTU in `*mtu`.
 

@@ -352,8 +352,8 @@ endif
 endif
 
 # MACsec / MKA (IEEE 802.1AE + 802.1X-2010). Standalone module under
-# src/macsec/ that reuses the supplicant crypto layer (AES key wrap, secure
-# zero). Requires wolfSSL built with --enable-cmac (WOLFSSL_CMAC).
+# src/macsec/; the key hierarchy (macsec_crypto) reuses the supplicant crypto
+# layer for AES key wrap. Requires wolfSSL built with --enable-cmac.
 # The software SecY (macsec_crypto/macsec_secy/macsec_sa) is always built with
 # MACsec. The MKA control plane is provided by the wolfDen wolfMKA library
 # (https://github.com/wolfSSL/wolfDen/tree/main/mka) from a local clone (not a
@@ -363,11 +363,15 @@ WOLFMKA_DIR         ?=
 WOLFMKA_OBJ         :=
 WOLFIP_HAVE_WOLFMKA :=
 
+# wolfip.c datapath flags; WOLFIP_ENABLE_MACSEC=1 alone builds only the module
+MACSEC_CFLAGS := -DWOLFIP_ENABLE_MACSEC=1 -Isrc/macsec
+MACSEC_DP_OBJ := build/macsec/macsec_secy.o build/macsec/macsec_sa.o
+
 ifeq ($(WOLFIP_ENABLE_MACSEC),1)
 SUPPLICANT_SRC += src/macsec/macsec_crypto.c \
                   src/macsec/macsec_secy.c \
                   src/macsec/macsec_sa.c
-CFLAGS += -DWOLFIP_ENABLE_MACSEC=1 -Isrc/macsec
+CFLAGS += -Isrc/macsec
 ifneq ($(WOLFMKA_DIR),)
 ifeq ($(wildcard $(WOLFMKA_DIR)/include/wolfmka/mka_kay.h),)
 $(error WOLFMKA_DIR is set but does not point at a wolfMKA clone (got '$(WOLFMKA_DIR)'))
@@ -393,6 +397,9 @@ SUPPLICANT_OBJ := $(patsubst src/%.c,build/%.o,$(SUPPLICANT_SRC)) $(WOLFMKA_OBJ)
 # -MMD -MP above emit a .d per object; pull them in if present.
 -include $(SUPPLICANT_OBJ:.o=.d)
 -include build/supplicant/*.d
+-include build/macsec/*.d
+-include build/test/unit_macsec.d
+-include build/macsec-dp/*.d
 -include build/nl80211_sta.d build/wolfsta_main.d
 
 build/supplicant/%.o: src/supplicant/%.c
@@ -487,6 +494,28 @@ build/tools/macsec_sta.o: tools/macsec/macsec_sta.c
 build/macsec-sta: $(SUPPLICANT_OBJ) build/tools/macsec_sta.o
 	@echo "[LD] $@"
 	@$(CC) $(CFLAGS) -o $@ $(BEGIN_GROUP) $(^) $(LDFLAGS) $(WOLFSSL_LIBS) $(END_GROUP)
+
+# TAP binary for tools/macsec/run_macsec_link_test.sh
+build/macsec-dp/wolfip.o: src/wolfip.c
+	@mkdir -p build/macsec-dp
+	@echo "[CC] $< (macsec)"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) -MMD -MP -c $< -o $@
+
+build/macsec-dp/tap_linux.o: src/port/posix/tap_linux.c
+	@mkdir -p build/macsec-dp
+	@echo "[CC] $< (macsec)"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) -MMD -MP -c $< -o $@
+
+build/macsec-dp/test_macsec_link.o: src/test/test_macsec_link.c
+	@mkdir -p build/macsec-dp
+	@echo "[CC] $< (macsec)"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) -MMD -MP -c $< -o $@
+
+build/test-macsec-link: build/macsec-dp/wolfip.o build/macsec-dp/tap_linux.o \
+		build/macsec-dp/test_macsec_link.o $(MACSEC_DP_OBJ)
+	@echo "[LD] $@"
+	@$(CC) $(CFLAGS) -o $@ $(BEGIN_GROUP) $(^) $(LDFLAGS) $(WOLFSSL_LIBS) \
+		$(END_GROUP)
 
 # libFuzzer harness for the network-facing SecY receive path. Needs clang
 # (-fsanitize=fuzzer); the macsec sources are compiled straight into the
@@ -1256,6 +1285,18 @@ build/test/unit-esp: src/test/unit/unit_esp.c
 		-c src/test/unit/unit_esp.c -o build/test/unit_esp.o
 	@echo "[LD] $@"
 	@$(CC) build/test/unit_esp.o -o $@ \
+		$(UNIT_LDFLAGS) $(LDFLAGS) $(UNIT_LIBS) $(WOLFSSL_LIBS)
+
+unit-macsec: build/test/unit-macsec
+
+build/test/unit-macsec: src/test/unit/unit_macsec.c $(MACSEC_DP_OBJ)
+	@mkdir -p build/test/
+	@echo "[CC] unit_macsec.c"
+	@$(CC) $(CFLAGS) $(MACSEC_CFLAGS) $(ESP_UNIT_CHECK_CFLAGS) \
+		-MMD -MP -MT $@ -MF build/test/unit_macsec.d \
+		-c src/test/unit/unit_macsec.c -o build/test/unit_macsec.o
+	@echo "[LD] $@"
+	@$(CC) build/test/unit_macsec.o $(MACSEC_DP_OBJ) -o $@ \
 		$(UNIT_LDFLAGS) $(LDFLAGS) $(UNIT_LIBS) $(WOLFSSL_LIBS)
 
 # Unit tests with sanitizers
