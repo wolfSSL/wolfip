@@ -899,7 +899,9 @@ int wolfIP_vlan_get(struct wolfIP *s, unsigned int if_idx,
  * dropped while reporting a successful send. While attached, wolfIP_mtu_get()
  * reports the link MTU, capped at 1514, minus WOLFIP_MACSEC_OVERHEAD, and
  * wolfIP_mtu_set() still takes the link MTU. Frames already queued above the
- * new size are dropped. */
+ * new size are dropped, and a TCP connection opened earlier keeps its MSS.
+ * Received frames are decrypted in place in the buffer passed to
+ * wolfIP_recv(). */
 struct macsec_tx_sc;
 struct macsec_rx_sc;
 

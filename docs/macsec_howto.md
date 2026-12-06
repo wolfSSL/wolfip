@@ -49,11 +49,11 @@ To use less:
 
 - Build wolfSSL with `GCM_TABLE_4BIT` or `GCM_SMALL` rather than `GCM_TABLE`.
 - Set `MACSEC_SA_PER_SC=1` when keys are never rotated make-before-break. MKA needs the default of 2.
-- Define `MACSEC_NO_AES_CACHE`. Each SA then keeps only its raw SAK (40 B on a 32-bit target), and every frame schedules the key in an `Aes` on the stack. That adds a key schedule to every frame, which costs most on short frames, and under `GCM_TABLE` also rebuilds the 4 KB table each time. Define it for every file that includes `macsec_sa.h`, since it changes the channel layout.
+- Define `MACSEC_NO_AES_CACHE`. Each SA then keeps only its raw SAK (40 B on a 32-bit target), and every frame schedules the key in an `Aes` on the stack. That adds a key schedule to every frame, which costs most on short frames, and under `GCM_TABLE` also rebuilds the 4 KB table each time. The `Aes` on the stack takes as much stack in `wolfIP_poll()` as it saves per SA, 4.4 KB under `GCM_TABLE`. Define the option for every file that includes `macsec_sa.h`, `src/wolfip.c` included, since it changes the channel layout; a mixed build fails to link.
 
 ## 3. Attaching a SecY with static keys
 
-The application owns the channels and keeps them alive while they are attached. Attach before the interface carries traffic, since frames already queued above the new MTU are dropped. This sets up one peer with a shared 128-bit SAK:
+The application owns the channels and keeps them alive while they are attached. Attach before the interface carries traffic: frames already queued above the new MTU are dropped, and a TCP connection opened earlier keeps its MSS, so its full-size segments are lost until it times out. This sets up one peer with a shared 128-bit SAK:
 
 ```c
 #include "wolfip.h"

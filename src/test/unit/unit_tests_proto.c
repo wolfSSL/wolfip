@@ -7276,6 +7276,7 @@ START_TEST(test_regression_ll_send_frame_returns_wolfip_error_codes)
     struct wolfIP s;
     struct wolfIP_ll_dev *ll;
     uint8_t frame[ETH_HEADER_LEN + IP_HEADER_LEN + TCP_HEADER_LEN] = {0};
+    uint32_t sent;
 
     wolfIP_init(&s);
     mock_link_init(&s);
@@ -7295,8 +7296,10 @@ START_TEST(test_regression_ll_send_frame_returns_wolfip_error_codes)
         -WOLFIP_EINVAL);
 
     ll->send = mock_send;
+    sent = last_frame_sent_count;
     ck_assert_int_eq(
         wolfIP_ll_send_frame(&s, TEST_PRIMARY_IF, frame, LINK_MTU + 1U), 0);
+    ck_assert_uint_eq(last_frame_sent_count, sent);
 
     ll->non_ethernet = 1;
     ck_assert_int_eq(

@@ -64,7 +64,7 @@ static int roundtrip(const uint8_t *sak, size_t sak_len, int encrypt,
     uint8_t payload[64];
     uint8_t frame[128];
     uint8_t recovered[128];
-    size_t  frame_len = 0, rec_len = 0;
+    size_t  frame_len = 0, rec_len = 0, hdr_len;
     int     fails = 0;
 
     fill_payload(payload, sizeof(payload), 0);
@@ -90,6 +90,17 @@ static int roundtrip(const uint8_t *sak, size_t sak_len, int encrypt,
     fails += expect_true(rec_len == sizeof(payload)
                          && memcmp(recovered, payload, sizeof(payload)) == 0,
                          what);
+
+    /* Again in place, as the wolfIP receive path decrypts. */
+    hdr_len = MACSEC_ETH_ADDR_PAIR_LEN + tag.len;
+    if (macsec_validate(&vp, frame, frame_len, frame + hdr_len,
+                        frame_len - hdr_len, &rec_len, &tag) != 0) {
+        printf("  [FAIL] %s: in-place validate error\n", what);
+        return fails + 1;
+    }
+    fails += expect_true(rec_len == sizeof(payload)
+                         && memcmp(frame + hdr_len, payload,
+                                   sizeof(payload)) == 0, what);
     return fails;
 }
 

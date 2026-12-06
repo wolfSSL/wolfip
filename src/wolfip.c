@@ -2244,6 +2244,9 @@ static inline int wolfIP_ll_xmit(struct wolfIP *s, unsigned int if_idx,
 {
     struct wolfIP_ll_dev *ll;
     uint32_t frame_mtu;
+#if WOLFIP_ENABLE_MACSEC
+    struct wolfIP_macsec_port *mp;
+#endif
 
     if (!s)
         return -WOLFIP_EINVAL;
@@ -2271,8 +2274,13 @@ static inline int wolfIP_ll_xmit(struct wolfIP *s, unsigned int if_idx,
     /* Report a drop as sent so a frame queued before the MTU shrank leaves. */
     if (len > frame_mtu) {
 #if WOLFIP_ENABLE_MACSEC
-        if (ll->macsec)
-            ll->macsec->stats.out_pkts_dropped++;
+        mp = ll->macsec;
+#if WOLFIP_VLAN
+        if (ll->vlan_active)
+            mp = ll->vlan_parent->macsec;
+#endif
+        if (mp)
+            mp->stats.out_pkts_dropped++;
 #endif
         return 0;
     }

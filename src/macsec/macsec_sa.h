@@ -137,6 +137,14 @@ struct macsec_rx_sc {
  * zero-initialised storage) before its first macsec_*_sc_set_key(), since
  * installing a key inspects the channel's existing Secure Associations to
  * pick a slot. A channel that holds keys is reset with macsec_*_sc_free(). */
+#ifdef MACSEC_NO_AES_CACHE
+/* Separate link names make a build that mixes both layouts fail to link. */
+#define macsec_tx_sc_init macsec_tx_sc_init_nocache
+#define macsec_rx_sc_init macsec_rx_sc_init_nocache
+#define macsec_tx         macsec_tx_nocache
+#define macsec_rx         macsec_rx_nocache
+#endif
+
 void macsec_tx_sc_init(struct macsec_tx_sc *sc);
 void macsec_rx_sc_init(struct macsec_rx_sc *sc);
 

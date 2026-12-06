@@ -150,22 +150,26 @@ static int sta_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
                              uint8_t an, uint32_t kn, const uint8_t *sak,
                              size_t sak_len)
 {
-    if (an <= MACSEC_AN_MASK && sak_len <= MACSEC_KEY_LEN_MAX) {
+    int ret = g_secy.install_tx_sa(ctx, sci, an, kn, sak, sak_len);
+
+    if (ret == 0 && an <= MACSEC_AN_MASK && sak_len <= MACSEC_KEY_LEN_MAX) {
         memcpy(g_tx_sak[an], sak, sak_len);
         g_tx_sak_len[an] = sak_len;
     }
-    return g_secy.install_tx_sa(ctx, sci, an, kn, sak, sak_len);
+    return ret;
 }
 
 static int sta_install_rx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
                              uint8_t an, uint32_t kn, const uint8_t *sak,
                              size_t sak_len)
 {
-    if (an <= MACSEC_AN_MASK && sak_len <= MACSEC_KEY_LEN_MAX) {
+    int ret = g_secy.install_rx_sa(ctx, sci, an, kn, sak, sak_len);
+
+    if (ret == 0 && an <= MACSEC_AN_MASK && sak_len <= MACSEC_KEY_LEN_MAX) {
         memcpy(g_rx_sak[an], sak, sak_len);
         g_rx_sak_len[an] = sak_len;
     }
-    return g_secy.install_rx_sa(ctx, sci, an, kn, sak, sak_len);
+    return ret;
 }
 
 static void hexenc(char *out, const uint8_t *b, size_t n)

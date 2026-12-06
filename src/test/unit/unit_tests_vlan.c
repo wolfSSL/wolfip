@@ -1003,7 +1003,7 @@ START_TEST(test_vlan_tx_vid_4094_encoded)
 }
 END_TEST
 
-START_TEST(test_vlan_tx_oversize_rejected)
+START_TEST(test_vlan_tx_oversize_dropped)
 {
     struct wolfIP s;
     struct wolfIP_ll_dev *phys;
