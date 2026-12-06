@@ -229,6 +229,14 @@ jobs:
           make clean
           make supplicant-tests-sanitize
 
+      - name: MACsec SA and MKA adapter tests without the AES cache
+        run: |
+          make clean
+          make build/test-macsec-sa build/test-macsec-mka \
+            EXTRA_CFLAGS=-DMACSEC_NO_AES_CACHE
+          ./build/test-macsec-sa
+          ./build/test-macsec-mka
+
       # Hard gate: short libFuzzer smoke over the SecY receive path. Needs
       # clang for -fsanitize=fuzzer.
       - name: MACsec SecY fuzz smoke

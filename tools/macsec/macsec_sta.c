@@ -47,6 +47,7 @@
 #include <linux/if_ether.h>
 
 #include "mka_wolfmka.h"
+#include "../../src/wolfip_zero.h"
 
 static int g_fd = -1;
 static int g_ifindex;
@@ -137,10 +138,36 @@ static struct mka_wolfmka  g_m;
 static struct macsec_tx_sc g_tx;
 static struct macsec_rx_sc g_rx;
 
-/* Program the agreed SAK into a kernel macsec device (data-plane demo). The
- * adapter already installed the SAK into the software SecY channels, so we
- * read it back from there. The device must already exist (ip link add ...
- * type macsec). Returns 0 on success. */
+/* The SecY channels keep only the key schedule, so the adapter's install
+ * hooks are wrapped to record each SAK, per AN, for the kernel device. */
+static MkaSecyOps g_secy;
+static uint8_t    g_tx_sak[MACSEC_AN_MASK + 1U][MACSEC_KEY_LEN_MAX];
+static uint8_t    g_rx_sak[MACSEC_AN_MASK + 1U][MACSEC_KEY_LEN_MAX];
+static size_t     g_tx_sak_len[MACSEC_AN_MASK + 1U];
+static size_t     g_rx_sak_len[MACSEC_AN_MASK + 1U];
+
+static int sta_install_tx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
+                             uint8_t an, uint32_t kn, const uint8_t *sak,
+                             size_t sak_len)
+{
+    if (an <= MACSEC_AN_MASK && sak_len <= MACSEC_KEY_LEN_MAX) {
+        memcpy(g_tx_sak[an], sak, sak_len);
+        g_tx_sak_len[an] = sak_len;
+    }
+    return g_secy.install_tx_sa(ctx, sci, an, kn, sak, sak_len);
+}
+
+static int sta_install_rx_sa(void *ctx, const uint8_t sci[MKA_SCI_LEN],
+                             uint8_t an, uint32_t kn, const uint8_t *sak,
+                             size_t sak_len)
+{
+    if (an <= MACSEC_AN_MASK && sak_len <= MACSEC_KEY_LEN_MAX) {
+        memcpy(g_rx_sak[an], sak, sak_len);
+        g_rx_sak_len[an] = sak_len;
+    }
+    return g_secy.install_rx_sa(ctx, sci, an, kn, sak, sak_len);
+}
+
 static void hexenc(char *out, const uint8_t *b, size_t n)
 {
     size_t i;
@@ -181,6 +208,8 @@ static const struct macsec_rx_sa *rx_sa_for(const struct macsec_rx_sc *sc,
     return NULL;
 }
 
+/* Program the agreed SAK into a kernel macsec device (data-plane demo). The
+ * device must already exist (ip link add ... type macsec). */
 static void backend_program_kernel(const char *dev)
 {
     char cmd[600], txsak[65], rxsak[65], rxsci[17];
@@ -198,8 +227,8 @@ static void backend_program_kernel(const char *dev)
         fprintf(stderr, "no Secure Association in force yet\n");
         return;
     }
-    hexenc(txsak, tsa->sak, tsa->sak_len);
-    hexenc(rxsak, rsa->sak, rsa->sak_len);
+    hexenc(txsak, g_tx_sak[tsa->an], g_tx_sak_len[tsa->an]);
+    hexenc(rxsak, g_rx_sak[rsa->an], g_rx_sak_len[rsa->an]);
     hexenc(rxsci, g_rx.sci, 8);
     snprintf(cmd, sizeof cmd,
              "ip macsec add %s tx sa %u pn 1 on key 01 %s", dev, tsa->an,
@@ -221,9 +250,15 @@ static int backend_init(const uint8_t *cak, size_t cak_len,
 {
     macsec_tx_sc_init(&g_tx);
     macsec_rx_sc_init(&g_rx);
-    return mka_wolfmka_init_psk(&g_m, cb_send, NULL, cak, cak_len, ckn, ckn_len,
-                                sci, prio, 1 /* key_server_capable */,
-                                16 /* GCM-AES-128 */, &g_tx, &g_rx);
+    if (mka_wolfmka_init_psk(&g_m, cb_send, NULL, cak, cak_len, ckn, ckn_len,
+                             sci, prio, 1 /* key_server_capable */,
+                             16 /* GCM-AES-128 */, &g_tx, &g_rx) != 0) {
+        return -1;
+    }
+    g_secy = g_m.p.cfg.secy;
+    g_m.p.cfg.secy.install_tx_sa = sta_install_tx_sa;
+    g_m.p.cfg.secy.install_rx_sa = sta_install_rx_sa;
+    return 0;
 }
 static void backend_rx(const uint8_t *f, size_t n, uint64_t t)
 { (void)mka_wolfmka_rx(&g_m, f, n, (uint32_t)t); }
@@ -234,10 +269,15 @@ static void backend_report(void)
     const struct macsec_tx_sa *tsa = tx_active_sa(&g_tx);
 
     if (tsa != NULL) {
-        print_sak(tsa->sak_len, tsa->an, tsa->sak, g_tx.sci);
+        print_sak(g_tx_sak_len[tsa->an], tsa->an, g_tx_sak[tsa->an], g_tx.sci);
     }
 }
-static void backend_free(void) { mka_wolfmka_free(&g_m); }
+static void backend_free(void)
+{
+    mka_wolfmka_free(&g_m);
+    wolfIP_force_zero(g_tx_sak, sizeof(g_tx_sak));
+    wolfIP_force_zero(g_rx_sak, sizeof(g_rx_sak));
+}
 
 static void pump(uint8_t *buf, size_t cap)
 {

@@ -41,6 +41,7 @@
 #endif
 /* Applies the IPv6 defaults on top of whichever configuration was used. */
 #include "wolfip6_config.h"
+#include "wolfip_zero.h"
 #if WOLFIP_ENABLE_MACSEC
 #ifndef ETHERNET
 #error "WOLFIP_ENABLE_MACSEC requires ETHERNET"
@@ -197,6 +198,7 @@ struct wolfIP_icmp_packet;
 #endif
 #define ETH_TYPE_IP 0x0800
 #define ETH_TYPE_ARP 0x0806
+#define ETH_TYPE_EAPOL 0x888E
 #if WOLFIP_IPV6
 #define ETH_TYPE_IPV6 0x86DD
 #endif
@@ -1582,7 +1584,7 @@ static int wolfIP_route_lookup_internal(struct wolfIP *s, ip4 dest,
                                         unsigned int *if_idx, ip4 *nexthop);
 static inline unsigned int wolfIP_socket_if_idx(const struct tsocket *t);
 #ifdef WOLFIP_ESP
-static int esp_send(struct wolfIP_ll_dev *ll_dev,
+static int esp_send(struct wolfIP *s, struct wolfIP_ll_dev *ll_dev,
                     const struct wolfIP_ip_packet *ip, uint16_t len);
 static uint32_t esp_ip_mtu(ip4 src, ip4 dst, uint32_t ip_mtu);
 #endif
@@ -1730,7 +1732,6 @@ struct wolfIP_macsec_port {
     struct wolfIP_macsec_stats stats;
     struct macsec_tx_sc *tx;
     struct macsec_rx_sc *rx;
-    uint8_t *tx_buf;
     unsigned int rx_count;
     uint32_t flags;
 };
@@ -1891,7 +1892,6 @@ struct wolfIP {
 #if WOLFIP_ENABLE_MACSEC
     struct wolfIP_macsec_port macsec[WOLFIP_MAX_INTERFACES];
     uint8_t macsec_tx_buf[LINK_MTU];
-    uint8_t macsec_rx_buf[LINK_MTU];
 #endif
 };
 
@@ -2196,8 +2196,8 @@ static void wolfIP_poll_by(struct wolfIP *s, uint64_t when)
 }
 
 #if WOLFIP_ENABLE_MACSEC
-static int macsec_port_send(struct wolfIP_ll_dev *ll, uint8_t *buf,
-                            uint32_t len)
+static int macsec_port_send(struct wolfIP *s, struct wolfIP_ll_dev *ll,
+                            uint8_t *buf, uint32_t len)
 {
     struct wolfIP_macsec_port *mp = ll->macsec;
     size_t out_len = 0;
@@ -2205,7 +2205,7 @@ static int macsec_port_send(struct wolfIP_ll_dev *ll, uint8_t *buf,
 
     if (len < ETH_HEADER_LEN)
         return -WOLFIP_EINVAL;
-    if (((struct wolfIP_eth_frame *)buf)->type == ee16(0x888E)) {
+    if (((struct wolfIP_eth_frame *)buf)->type == ee16(ETH_TYPE_EAPOL)) {
         ret = ll->send(ll, buf, len);
         if (ret >= 0)
             mp->stats.out_pkts_untagged++;
@@ -2214,24 +2214,27 @@ static int macsec_port_send(struct wolfIP_ll_dev *ll, uint8_t *buf,
     if (len > wolfIP_ll_frame_mtu(ll)
         || macsec_tx(mp->tx, buf, buf + MACSEC_MAC_LEN,
                      buf + MACSEC_ETH_ADDR_PAIR_LEN,
-                     len - MACSEC_ETH_ADDR_PAIR_LEN, mp->tx_buf, LINK_MTU,
-                     &out_len) != 0) {
+                     len - MACSEC_ETH_ADDR_PAIR_LEN, s->macsec_tx_buf,
+                     sizeof(s->macsec_tx_buf), &out_len) != 0) {
         mp->stats.out_pkts_dropped++;
         return 0;
     }
-    ret = ll->send(ll, mp->tx_buf, (uint32_t)out_len);
+    ret = ll->send(ll, s->macsec_tx_buf, (uint32_t)out_len);
     if (ret >= 0)
         mp->stats.out_pkts_protected++;
     return ret;
 }
 #endif
 
-static inline int wolfIP_ll_phys_send(struct wolfIP_ll_dev *ll, void *buf,
+static inline int wolfIP_ll_phys_send(struct wolfIP *s,
+                                      struct wolfIP_ll_dev *ll, void *buf,
                                       uint32_t len)
 {
 #if WOLFIP_ENABLE_MACSEC
     if (ll->macsec)
-        return macsec_port_send(ll, (uint8_t *)buf, len);
+        return macsec_port_send(s, ll, (uint8_t *)buf, len);
+#else
+    (void)s;
 #endif
     return ll->send(ll, buf, len);
 }
@@ -2265,8 +2268,14 @@ static inline int wolfIP_ll_xmit(struct wolfIP *s, unsigned int if_idx,
         return -WOLFIP_EINVAL;
 #endif
     frame_mtu = wolfIP_ll_frame_mtu(ll);
-    if (len > frame_mtu)
-        return -WOLFIP_EINVAL;
+    /* Report a drop as sent so a frame queued before the MTU shrank leaves. */
+    if (len > frame_mtu) {
+#if WOLFIP_ENABLE_MACSEC
+        if (ll->macsec)
+            ll->macsec->stats.out_pkts_dropped++;
+#endif
+        return 0;
+    }
     if (ll->non_ethernet) {
         if (len <= ETH_HEADER_LEN)
             return -WOLFIP_EINVAL;
@@ -2293,10 +2302,11 @@ static inline int wolfIP_ll_xmit(struct wolfIP *s, unsigned int if_idx,
                               | (ll->vlan_vid & 0x0FFF)));
         memcpy(staging + 14, &tci, 2);
         memcpy(staging + 16, (uint8_t *)buf + 12, len - 12);
-        return wolfIP_ll_phys_send(parent, staging, len + WOLFIP_VLAN_TAG_LEN);
+        return wolfIP_ll_phys_send(s, parent, staging,
+                                   len + WOLFIP_VLAN_TAG_LEN);
     }
 #endif
-    return wolfIP_ll_phys_send(ll, buf, len);
+    return wolfIP_ll_phys_send(s, ll, buf, len);
 }
 
 static inline int wolfIP_ll_send_frame(struct wolfIP *s, unsigned int if_idx,
@@ -2898,7 +2908,7 @@ static void wolfIP_send_ttl_exceeded(struct wolfIP *s, unsigned int if_idx,
         }
 #ifdef WOLFIP_ESP
         if (!wolfIP_ll_is_non_ethernet(s, if_idx)) {
-            int esp_err = esp_send(ll, &icmp.ip,
+            int esp_err = esp_send(s, ll, &icmp.ip,
                                    (uint16_t)(frame_len - ETH_HEADER_LEN));
 
             switch (esp_err) {
@@ -3026,7 +3036,7 @@ static void wolfIP_send_param_problem(struct wolfIP *s, unsigned int if_idx,
             if (ll->vlan_active && ll->vlan_parent)
                 esp_ll = ll->vlan_parent;
     #endif
-            int esp_err = esp_send(esp_ll, &icmp.ip,
+            int esp_err = esp_send(s, esp_ll, &icmp.ip,
                                    (uint16_t)(frame_len - ETH_HEADER_LEN));
             switch (esp_err) {
             case 1: /* send plaintext */
@@ -3163,7 +3173,7 @@ static void wolfIP_send_frag_needed(struct wolfIP *s, unsigned int in_if,
         if (ll->vlan_active && ll->vlan_parent)
             esp_ll = ll->vlan_parent;
     #endif
-        esp_err = esp_send(esp_ll, &icmp.ip,
+        esp_err = esp_send(s, esp_ll, &icmp.ip,
                            (uint16_t)(frame_len - ETH_HEADER_LEN));
 
         switch (esp_err) {
@@ -3269,7 +3279,7 @@ static void wolfIP_send_port_unreachable(struct wolfIP *s, unsigned int if_idx,
         }
 #ifdef WOLFIP_ESP
         if (!wolfIP_ll_is_non_ethernet(s, if_idx)) {
-            int esp_err = esp_send(ll, &icmp.ip,
+            int esp_err = esp_send(s, ll, &icmp.ip,
                                    (uint16_t)(frame_len - ETH_HEADER_LEN));
             switch (esp_err) {
             case 1: /* send plaintext */
@@ -4817,7 +4827,7 @@ static int tcp_send_empty_immediate(struct tsocket *t, struct wolfIP_tcp_seg *tc
 #ifdef WOLFIP_ESP
         if (!wolfIP_ll_is_non_ethernet(t->S, tx_if)) {
             struct wolfIP_ll_dev *ll_esp = wolfIP_ll_at(t->S, tx_if);
-            send_ret = esp_send(ll_esp, (struct wolfIP_ip_packet *)tcp,
+            send_ret = esp_send(t->S, ll_esp, (struct wolfIP_ip_packet *)tcp,
                                 (uint16_t)(frame_len - ETH_HEADER_LEN));
 
             switch (send_ret) {
@@ -5035,7 +5045,7 @@ static void tcp_send_reset_reply(struct wolfIP *s, unsigned int if_idx,
 #ifdef WOLFIP_ESP
         if (!wolfIP_ll_is_non_ethernet(s, if_idx)) {
             struct wolfIP_ll_dev *ll_esp = wolfIP_ll_at(s, if_idx);
-            int esp_err = esp_send(ll_esp, &out->ip,
+            int esp_err = esp_send(s, ll_esp, &out->ip,
                                    (uint16_t)(out_len - ETH_HEADER_LEN));
 
             switch (esp_err) {
@@ -5658,7 +5668,8 @@ static int tcp_send_zero_wnd_probe(struct tsocket *t)
 #ifdef WOLFIP_ESP
         if (!wolfIP_ll_is_non_ethernet(t->S, tx_if)) {
             struct wolfIP_ll_dev *ll_esp = wolfIP_ll_at(t->S, tx_if);
-            int esp_err = esp_send(ll_esp, (struct wolfIP_ip_packet *)probe,
+            int esp_err = esp_send(t->S, ll_esp,
+                                   (struct wolfIP_ip_packet *)probe,
                                    (uint16_t)(frame_len - ETH_HEADER_LEN));
 
             switch (esp_err) {
@@ -5970,7 +5981,7 @@ static int igmp_send_report(struct wolfIP *s, unsigned int if_idx, ip4 group,
      * is configured for 224.0.0.22 so the normal path is unchanged. */
     if (!wolfIP_ll_is_non_ethernet(s, if_idx)) {
         struct wolfIP_ll_dev *ll = wolfIP_ll_at(s, if_idx);
-        int esp_err = esp_send(ll, ip, ip_len);
+        int esp_err = esp_send(s, ll, ip, ip_len);
 
         switch (esp_err) {
         case 1: /* send plaintext */
@@ -6231,7 +6242,7 @@ static void wolfIP_forward_packet(struct wolfIP *s, unsigned int out_if,
             struct wolfIP_ll_dev *ll_esp = wolfIP_ll_at(s, out_if);
             /* Encapsulate the datagram at its declared length; bytes past
              * the IP total length are L2 padding, not payload. */
-            int esp_err = esp_send(ll_esp, ip, (uint16_t)ee16(ip->len));
+            int esp_err = esp_send(s, ll_esp, ip, (uint16_t)ee16(ip->len));
 
             switch (esp_err) {
             case 1: /* send plaintext */
@@ -10001,8 +10012,7 @@ int wolfIP_sock_sendto(struct wolfIP *s, int sockfd, const void *buf, size_t len
             return -WOLFIP_EINVAL;
         if_idx = raw_route_for_ip(s, rs, dst_ip, use_dontroute);
         rs->if_idx = (uint8_t)if_idx;
-        /* wolfIP_ll_xmit() rejects frames above the egress frame MTU, which
-         * would leave the descriptor stuck at the FIFO head forever. */
+        /* wolfIP_ll_xmit() silently drops frames above the egress frame MTU. */
         if (total_len > wolfIP_frame_mtu(s, if_idx))
             return -WOLFIP_EINVAL;
         if (fifo_space(&rs->txbuf) < total_len)
@@ -10045,7 +10055,6 @@ int wolfIP_sock_sendto(struct wolfIP *s, int sockfd, const void *buf, size_t len
         }
         if (tx_if >= s->if_count)
             tx_if = 0;
-        /* wolfIP_ll_xmit() would reject it from the FIFO head forever. */
         if (len > wolfIP_frame_mtu(s, tx_if))
             return -WOLFIP_EINVAL;
         {
@@ -11901,7 +11910,7 @@ static void icmp_input(struct wolfIP *s, unsigned int if_idx, struct wolfIP_ip_p
             struct wolfIP_ll_dev *ll = wolfIP_ll_at(s, if_idx);
             /* Encapsulate the datagram at its declared length; bytes past
              * the IP total length are L2 padding, not payload. */
-            int esp_err = esp_send(ll, ip, (uint16_t)ee16(ip->len));
+            int esp_err = esp_send(s, ll, ip, (uint16_t)ee16(ip->len));
 
             switch (esp_err) {
             case 1: /* send plaintext */
@@ -13976,7 +13985,6 @@ int wolfIP_macsec_attach(struct wolfIP *s, unsigned int if_idx,
     memset(mp, 0, sizeof(*mp));
     mp->tx = tx;
     mp->rx = rx;
-    mp->tx_buf = s->macsec_tx_buf;
     mp->rx_count = rx_count;
     mp->flags = flags;
     ll->macsec = mp;
@@ -13991,8 +13999,7 @@ int wolfIP_macsec_detach(struct wolfIP *s, unsigned int if_idx)
         return -WOLFIP_EINVAL;
     memset(ll->macsec, 0, sizeof(*ll->macsec));
     ll->macsec = NULL;
-    macsec_force_zero(s->macsec_tx_buf, sizeof(s->macsec_tx_buf));
-    macsec_force_zero(s->macsec_rx_buf, sizeof(s->macsec_rx_buf));
+    wolfIP_force_zero(s->macsec_tx_buf, sizeof(s->macsec_tx_buf));
     return 0;
 }
 
@@ -14524,16 +14531,18 @@ static struct macsec_rx_sc *macsec_port_rx_sc(struct wolfIP_macsec_port *mp,
 }
 
 /* Returns 0 and points *buf at the frame to deliver, or -1 to drop it. */
-static int macsec_port_recv(struct wolfIP *s, struct wolfIP_macsec_port *mp,
-                            void **buf, uint32_t *len)
+static int macsec_port_recv(struct wolfIP_macsec_port *mp, void **buf,
+                            uint32_t *len)
 {
     struct wolfIP_eth_frame *eth = (struct wolfIP_eth_frame *)*buf;
+    uint8_t *frame = (uint8_t *)*buf;
     struct macsec_sectag tag;
     struct macsec_rx_sc *sc;
     size_t out_len = 0;
+    size_t hdr_len;
     int ret;
 
-    if (eth->type == ee16(0x888E)) {
+    if (eth->type == ee16(ETH_TYPE_EAPOL)) {
         mp->stats.in_pkts_untagged++;
         return 0;
     }
@@ -14545,7 +14554,7 @@ static int macsec_port_recv(struct wolfIP *s, struct wolfIP_macsec_port *mp,
         mp->stats.in_pkts_no_tag++;
         return -1;
     }
-    if (macsec_sectag_parse((const uint8_t *)*buf + MACSEC_ETH_ADDR_PAIR_LEN,
+    if (macsec_sectag_parse(frame + MACSEC_ETH_ADDR_PAIR_LEN,
                             *len - MACSEC_ETH_ADDR_PAIR_LEN, &tag) != 0) {
         mp->stats.in_pkts_bad_tag++;
         return -1;
@@ -14555,20 +14564,20 @@ static int macsec_port_recv(struct wolfIP *s, struct wolfIP_macsec_port *mp,
         mp->stats.in_pkts_no_sa++;
         return -1;
     }
-    ret = macsec_rx(sc, (const uint8_t *)*buf, *len,
-                    s->macsec_rx_buf + MACSEC_ETH_ADDR_PAIR_LEN,
-                    sizeof(s->macsec_rx_buf) - MACSEC_ETH_ADDR_PAIR_LEN,
+    /* In place: plaintext replaces the Secure Data, the MAC pair the SecTAG. */
+    hdr_len = MACSEC_ETH_ADDR_PAIR_LEN + tag.len;
+    ret = macsec_rx(sc, frame, *len, frame + hdr_len, *len - hdr_len,
                     &out_len);
     if (ret == MACSEC_RX_OK
         && out_len < ETH_HEADER_LEN - MACSEC_ETH_ADDR_PAIR_LEN) {
-        macsec_force_zero(s->macsec_rx_buf, sizeof(s->macsec_rx_buf));
+        wolfIP_force_zero(frame + hdr_len, out_len);
         ret = MACSEC_RX_BAD_ARG;
     }
     switch (ret) {
     case MACSEC_RX_OK:
         mp->stats.in_pkts_ok++;
-        memcpy(s->macsec_rx_buf, *buf, MACSEC_ETH_ADDR_PAIR_LEN);
-        *buf = s->macsec_rx_buf;
+        memmove(frame + tag.len, frame, MACSEC_ETH_ADDR_PAIR_LEN);
+        *buf = frame + tag.len;
         *len = (uint32_t)(MACSEC_ETH_ADDR_PAIR_LEN + out_len);
         return 0;
     case MACSEC_RX_NO_SA:
@@ -14640,7 +14649,7 @@ static void wolfIP_recv_on(struct wolfIP *s, unsigned int if_idx, void *buf, uin
 #if WOLFIP_ENABLE_MACSEC
     if (ll->macsec) {
         void *in = buf;
-        if (macsec_port_recv(s, ll->macsec, &buf, &len) != 0)
+        if (macsec_port_recv(ll->macsec, &buf, &len) != 0)
             return;
         eth = (struct wolfIP_eth_frame *)buf;
         if (buf != in && wolfIP_filter_notify_eth(WOLFIP_FILT_RECEIVING, s,
@@ -14700,7 +14709,7 @@ static void wolfIP_recv_on(struct wolfIP *s, unsigned int if_idx, void *buf, uin
      * supplicant handler. Only triggered on Wi-Fi interfaces (those
      * whose ll->wifi_ops is populated by the port). The IP/ARP path is
      * skipped entirely for these frames - they never carry IP. */
-    if (eth->type == ee16(0x888E)) {
+    if (eth->type == ee16(ETH_TYPE_EAPOL)) {
         if (s->eapol_handler != NULL && ll->wifi_ops != NULL
             && len > (uint32_t)ETH_HEADER_LEN) {
             (void)s->eapol_handler(s->eapol_handler_ctx, if_idx,
@@ -15803,7 +15812,8 @@ static void flush_tcp_tx(struct wolfIP *s, uint64_t now)
 #ifdef WOLFIP_ESP
                         if (!wolfIP_ll_is_non_ethernet(s, tx_if)) {
                             struct wolfIP_ll_dev *ll = wolfIP_ll_at(s, tx_if);
-                            send_ret = esp_send(ll, (struct wolfIP_ip_packet *)tcp,
+                            send_ret = esp_send(s, ll,
+                                                (struct wolfIP_ip_packet *)tcp,
                                                 size);
 
                             switch (send_ret) {
@@ -16043,7 +16053,8 @@ static void flush_datagram_tx(struct wolfIP *s, struct tsocket *socks,
                 /* IPsec not configured on this interface.
                  * Send plaintext instead.
                  * */
-                send_ret = esp_send(ll, ip, (uint16_t)(desc->len - ETH_HEADER_LEN));
+                send_ret = esp_send(s, ll, ip,
+                                    (uint16_t)(desc->len - ETH_HEADER_LEN));
                 switch (send_ret) {
                 case 1: /* send plaintext */
                     send_ret = wolfIP_ll_send_frame(s, tx_if, ip, desc->len);

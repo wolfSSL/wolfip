@@ -143,7 +143,8 @@ int macsec_protect(const struct macsec_protect_params *p,
  * Secure Data || ICV. On success the recovered user MSDU (starting at the
  * original EtherType) is written to out_payload, *out_payload_len set, the
  * decoded SecTAG returned via *out_tag (for PN / AN / replay handling by the
- * caller).
+ * caller). out_payload may point at the Secure Data in frame to decrypt in
+ * place; it must not otherwise overlap frame.
  *
  * The Secure Data length comes from the SecTAG's SL field when that is
  * non-zero, so padding a MAC added to reach the 60-octet Ethernet minimum is
@@ -174,9 +175,6 @@ int macsec_validate_aes(const struct macsec_validate_params *p, Aes *aes,
                         uint8_t *out_payload, size_t out_cap,
                         size_t *out_payload_len,
                         struct macsec_sectag *out_tag);
-
-/* Zero len bytes at mem in a way the compiler cannot drop. */
-void macsec_force_zero(void *mem, size_t len);
 
 #ifdef __cplusplus
 }

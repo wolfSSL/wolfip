@@ -81,6 +81,7 @@ static int      t_send_ret;
 static uint8_t  t_poll_frame[T_CAP];
 static uint32_t t_poll_len;
 static uint16_t t_filt_types[4];
+static uint8_t  t_filt_dst[6];
 static int      t_filt_count;
 
 static int t_mock_send(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
@@ -107,8 +108,10 @@ static int t_mock_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 static int t_filter(void *arg, const struct wolfIP_filter_event *ev)
 {
     (void)arg;
-    if (ev->reason == WOLFIP_FILT_RECEIVING && t_filt_count < 4)
+    if (ev->reason == WOLFIP_FILT_RECEIVING && t_filt_count < 4) {
         t_filt_types[t_filt_count++] = ee16(ev->meta.eth_type);
+        memcpy(t_filt_dst, ev->meta.dst_mac, 6);
+    }
     return 0;
 }
 
@@ -281,7 +284,7 @@ START_TEST(test_tx_without_sa_drops)
 }
 END_TEST
 
-START_TEST(test_tx_oversize_rejected)
+START_TEST(test_tx_oversize_dropped)
 {
     uint8_t f[T_CAP];
     uint32_t mtu = 0;
@@ -292,12 +295,45 @@ START_TEST(test_tx_oversize_rejected)
                             ? LINK_MTU : ETH_HEADER_LEN + IP_MTU_MAX)
                            - WOLFIP_MACSEC_OVERHEAD);
     memset(f, 0, sizeof(f));
-    ck_assert_int_eq(wolfIP_ll_send_frame(&t_s, T_IF, f, mtu + 1),
-                     -WOLFIP_EINVAL);
+    ck_assert_int_eq(wolfIP_ll_send_frame(&t_s, T_IF, f, mtu + 1), 0);
     ck_assert_int_eq(t_sent_count, 0);
+    ck_assert_uint_eq(t_stats().out_pkts_dropped, 1);
     t_ipv4_frame(f);
     ck_assert_int_eq(wolfIP_ll_send_frame(&t_s, T_IF, f, mtu), 0);
     ck_assert_uint_le(t_sent_len, ETH_HEADER_LEN + IP_MTU_MAX);
+    t_teardown();
+}
+END_TEST
+
+/* Full-size datagram queued before attach: dropped, and the next one sent. */
+START_TEST(test_tx_queued_oversize_dropped)
+{
+    static uint8_t payload[IP_MTU_MAX - IP_HEADER_LEN - UDP_HEADER_LEN];
+    struct wolfIP_sockaddr_in sin;
+    int sd;
+
+    t_setup(0);
+    ck_assert_int_eq(wolfIP_macsec_detach(&t_s, T_IF), 0);
+    arp_store_neighbor(&t_s, T_IF, T_PEER_IP, t_peer_mac);
+    sd = wolfIP_sock_socket(&t_s, AF_INET, IPSTACK_SOCK_DGRAM, WI_IPPROTO_UDP);
+    ck_assert_int_ge(sd, 0);
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_port = ee16(9);
+    sin.sin_addr.s_addr = ee32(T_PEER_IP);
+    ck_assert_int_eq(wolfIP_sock_sendto(&t_s, sd, payload, sizeof(payload), 0,
+                                        (struct wolfIP_sockaddr *)&sin,
+                                        sizeof(sin)), (int)sizeof(payload));
+    ck_assert_int_eq(wolfIP_macsec_attach(&t_s, T_IF, &t_tx, t_rx, 1, 0), 0);
+    (void)wolfIP_poll(&t_s, 1);
+    ck_assert_int_eq(t_sent_count, 0);
+    ck_assert_uint_eq(t_stats().out_pkts_dropped, 1);
+    ck_assert_int_eq(wolfIP_sock_sendto(&t_s, sd, payload, 64, 0,
+                                        (struct wolfIP_sockaddr *)&sin,
+                                        sizeof(sin)), 64);
+    (void)wolfIP_poll(&t_s, 2);
+    ck_assert_int_eq(t_sent_count, 1);
+    ck_assert_uint_eq(t_stats().out_pkts_protected, 1);
     t_teardown();
 }
 END_TEST
@@ -326,7 +362,7 @@ START_TEST(test_tx_esp_protected)
     ip->proto = WI_IPPROTO_UDP;
     ip->src = ee32(T_IP);
     ip->dst = ee32(T_PEER_IP);
-    ck_assert_int_eq(esp_send(wolfIP_ll_at(&t_s, T_IF), ip,
+    ck_assert_int_eq(esp_send(&t_s, wolfIP_ll_at(&t_s, T_IF), ip,
                               IP_HEADER_LEN + 16), 0);
     ck_assert_int_eq(t_sent_count, 1);
     ck_assert_uint_eq(t_stats().out_pkts_protected, 1);
@@ -342,14 +378,14 @@ START_TEST(test_tx_esp_protected)
     ip->proto = WI_IPPROTO_UDP;
     ip->src = ee32(T_IP);
     ip->dst = ee32(T_PEER_IP);
-    ck_assert_int_eq(esp_send(wolfIP_ll_at(&t_s, T_IF), ip,
+    ck_assert_int_eq(esp_send(&t_s, wolfIP_ll_at(&t_s, T_IF), ip,
                               (uint16_t)wolfIP_ip_mtu(&t_s, T_IF)), 0);
     ck_assert_int_eq(t_sent_count, 1);
     ck_assert_uint_eq(t_stats().out_pkts_dropped, 1);
 
     len = (uint16_t)wolfIP_ip_mtu_to(&t_s, T_IF, T_IP, T_PEER_IP);
     ip->len = ee16(len);
-    ck_assert_int_eq(esp_send(wolfIP_ll_at(&t_s, T_IF), ip, len), 0);
+    ck_assert_int_eq(esp_send(&t_s, wolfIP_ll_at(&t_s, T_IF), ip, len), 0);
     ck_assert_int_eq(t_sent_count, 2);
     ck_assert_uint_eq(t_stats().out_pkts_protected, 2);
     ck_assert_uint_eq(t_stats().out_pkts_dropped, 1);
@@ -553,7 +589,7 @@ START_TEST(test_rx_short_frame_dropped)
 }
 END_TEST
 
-/* The eth filter sees the protected frame, then the recovered ARP. */
+/* The eth filter sees the protected frame, then the recovered broadcast ARP. */
 START_TEST(test_rx_filter_sees_both)
 {
     uint8_t plain[T_CAP], wire[T_CAP];
@@ -569,6 +605,7 @@ START_TEST(test_rx_filter_sees_both)
     ck_assert_int_eq(t_filt_count, 2);
     ck_assert_uint_eq(t_filt_types[0], MACSEC_ETHERTYPE);
     ck_assert_uint_eq(t_filt_types[1], ETH_TYPE_ARP);
+    ck_assert_mem_eq(t_filt_dst, "\xff\xff\xff\xff\xff\xff", 6);
     t_teardown();
 }
 END_TEST
@@ -699,7 +736,8 @@ static Suite *macsec_suite(void)
     tcase_add_test(tc, test_tx_protects_frame);
     tcase_add_test(tc, test_tx_eapol_bypasses);
     tcase_add_test(tc, test_tx_without_sa_drops);
-    tcase_add_test(tc, test_tx_oversize_rejected);
+    tcase_add_test(tc, test_tx_oversize_dropped);
+    tcase_add_test(tc, test_tx_queued_oversize_dropped);
     tcase_add_test(tc, test_tx_esp_protected);
     tcase_add_test(tc, test_tx_driver_error_not_counted);
     suite_add_tcase(s, tc);

@@ -337,10 +337,8 @@ struct wolfIP_ll_dev {
     /* Optional Wi-Fi vtable. NULL on Ethernet ports. Appended last so adding
      * it does not shift the offsets of the pre-existing members. */
     const struct wolfIP_wifi_ops *wifi_ops;
-#if WOLFIP_ENABLE_MACSEC
     /* Set while a MACsec SecY is attached; see wolfIP_macsec_attach(). */
     struct wolfIP_macsec_port *macsec;
-#endif
 };
 
 /* Struct to contain an IP device configuration */
@@ -900,13 +898,13 @@ int wolfIP_vlan_get(struct wolfIP *s, unsigned int if_idx,
  * wolfIP_macsec_detach(). Until tx has an active SA every frame but EAPOL is
  * dropped while reporting a successful send. While attached, wolfIP_mtu_get()
  * reports the link MTU, capped at 1514, minus WOLFIP_MACSEC_OVERHEAD, and
- * wolfIP_mtu_set() still takes the link MTU. Frames already queued keep their
- * size, so attach before traffic starts. */
+ * wolfIP_mtu_set() still takes the link MTU. Frames already queued above the
+ * new size are dropped. */
 struct macsec_tx_sc;
 struct macsec_rx_sc;
 
 #define WOLFIP_MACSEC_OVERHEAD            32U /* SecTAG with SCI + ICV */
-#define WOLFIP_MACSEC_ACCEPT_UNPROTECTED  0x01U /* deliver unprotected rx */
+#define WOLFIP_MACSEC_ACCEPT_UNPROTECTED  0x01UL /* deliver unprotected rx */
 
 struct wolfIP_macsec_stats {
     uint32_t out_pkts_protected;

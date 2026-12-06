@@ -70,12 +70,22 @@ extern "C" {
 #error "MACSEC_SA_PER_SC must be 1..4: the Association Number is two bits wide"
 #endif
 
+/* An SA's SAK, scheduled for GCM at install. MACSEC_NO_AES_CACHE keeps the
+ * raw SAK instead and schedules it for every frame, trading CPU for RAM. */
+struct macsec_sa_key {
+#ifdef MACSEC_NO_AES_CACHE
+    uint8_t  sak[MACSEC_KEY_LEN_MAX];
+    size_t   sak_len;
+    int      devid;
+#else
+    Aes      aes;
+#endif
+};
+
 /* One transmit Secure Association: a SAK under one Association Number, with
  * its own packet-number counter. */
 struct macsec_tx_sa {
-    Aes      aes;                      /* SAK scheduled for GCM              */
-    uint8_t  sak[MACSEC_KEY_LEN_MAX];
-    size_t   sak_len;                  /* 16 or 32; 0 = slot free            */
+    struct macsec_sa_key key;
     uint32_t next_pn;                  /* next packet number to transmit     */
     uint8_t  an;                       /* Association Number                 */
     uint8_t  in_use;
@@ -85,9 +95,7 @@ struct macsec_tx_sa {
  * its own replay window. Per-SA rather than per-SC because two keys are live
  * across a rekey and each carries an independent PN sequence. */
 struct macsec_rx_sa {
-    Aes      aes;
-    uint8_t  sak[MACSEC_KEY_LEN_MAX];
-    size_t   sak_len;
+    struct macsec_sa_key key;
     uint32_t lowest_pn;                /* replay window lower bound          */
     uint8_t  an;
     uint8_t  in_use;
@@ -213,9 +221,9 @@ int macsec_tx(struct macsec_tx_sc *sc,
 
 /* Validate a received MACsec frame against the SA its SecTAG names and
  * enforce that SA's replay window. On success the recovered MSDU is written
- * to out and *out_len set. Returns MACSEC_RX_OK, MACSEC_RX_AUTH_FAIL,
- * MACSEC_RX_REPLAY, MACSEC_RX_NO_SA, MACSEC_RX_CRYPTO_ERR or
- * MACSEC_RX_BAD_ARG. */
+ * to out, placed as for macsec_validate(), and *out_len set. Returns
+ * MACSEC_RX_OK, MACSEC_RX_AUTH_FAIL, MACSEC_RX_REPLAY, MACSEC_RX_NO_SA,
+ * MACSEC_RX_CRYPTO_ERR or MACSEC_RX_BAD_ARG. */
 int macsec_rx(struct macsec_rx_sc *sc,
               const uint8_t *frame, size_t frame_len,
               uint8_t *out, size_t out_cap, size_t *out_len);

@@ -24,7 +24,7 @@ Not covered yet: the stack does not drive MKA itself (see section 7), there is n
 
 MACsec needs wolfSSL with AES-GCM. The key hierarchy in `macsec_crypto.c` also needs CMAC and AES key wrap, but the datapath only uses the SecY and SA layers.
 
-Compile `src/wolfip.c`, and every other file that includes `wolfip.h` (port drivers and the application), with `-DWOLFIP_ENABLE_MACSEC=1 -Isrc/macsec`: the flag adds a member to `struct wolfIP_ll_dev`. Link `src/macsec/macsec_secy.c`, `src/macsec/macsec_sa.c` and wolfCrypt. MACsec requires `ETHERNET`.
+Compile `src/wolfip.c` and the application with `-DWOLFIP_ENABLE_MACSEC=1 -Isrc/macsec`: the flag declares the MACsec API in `wolfip.h`. Link `src/macsec/macsec_secy.c`, `src/macsec/macsec_sa.c` and wolfCrypt. MACsec requires `ETHERNET`.
 
 The `make WOLFIP_ENABLE_MACSEC=1` variable only adds the MACsec module and its standalone tests to the supplicant build. It does not enable the datapath in the default `wolfip.c` objects.
 
@@ -35,11 +35,25 @@ make unit-macsec                 # libcheck unit tests
 make build/test-macsec-link      # TAP test binary for the kernel interop
 ```
 
-The stack keeps two `LINK_MTU` staging buffers for protect and validate. Each channel embeds `MACSEC_SA_PER_SC` wolfCrypt `Aes` contexts holding the scheduled keys, so one channel takes about 2.3 KB with `--enable-all` on a 64-bit host and less with a minimal `user_settings.h`.
+### RAM
+
+The stack keeps one `LINK_MTU` buffer for protected transmit frames and validates received frames in place. Each channel holds `MACSEC_SA_PER_SC` SAs, and each SA keeps a wolfCrypt `Aes` with its key scheduled at install. Its size depends on the GHASH table wolfSSL is built with. Measured on Cortex-M7 with an AES-GCM-only `user_settings.h`:
+
+| wolfSSL option | `Aes` per SA |
+|---|---|
+| `GCM_SMALL` | 320 B |
+| `GCM_TABLE_4BIT` | 832 B |
+| `GCM_TABLE` | 4416 B |
+
+To use less:
+
+- Build wolfSSL with `GCM_TABLE_4BIT` or `GCM_SMALL` rather than `GCM_TABLE`.
+- Set `MACSEC_SA_PER_SC=1` when keys are never rotated make-before-break. MKA needs the default of 2.
+- Define `MACSEC_NO_AES_CACHE`. Each SA then keeps only its raw SAK (40 B on a 32-bit target), and every frame schedules the key in an `Aes` on the stack. That adds a key schedule to every frame, which costs most on short frames, and under `GCM_TABLE` also rebuilds the 4 KB table each time. Define it for every file that includes `macsec_sa.h`, since it changes the channel layout.
 
 ## 3. Attaching a SecY with static keys
 
-The application owns the channels and keeps them alive while they are attached. Attach before the interface carries traffic, since frames already queued keep the old MTU. This sets up one peer with a shared 128-bit SAK:
+The application owns the channels and keeps them alive while they are attached. Attach before the interface carries traffic, since frames already queued above the new MTU are dropped. This sets up one peer with a shared 128-bit SAK:
 
 ```c
 #include "wolfip.h"

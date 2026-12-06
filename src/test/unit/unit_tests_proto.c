@@ -7296,8 +7296,7 @@ START_TEST(test_regression_ll_send_frame_returns_wolfip_error_codes)
 
     ll->send = mock_send;
     ck_assert_int_eq(
-        wolfIP_ll_send_frame(&s, TEST_PRIMARY_IF, frame, LINK_MTU + 1U),
-        -WOLFIP_EINVAL);
+        wolfIP_ll_send_frame(&s, TEST_PRIMARY_IF, frame, LINK_MTU + 1U), 0);
 
     ll->non_ethernet = 1;
     ck_assert_int_eq(

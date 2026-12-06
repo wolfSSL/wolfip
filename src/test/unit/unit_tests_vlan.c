@@ -1032,7 +1032,7 @@ START_TEST(test_vlan_tx_oversize_rejected)
 
     last_frame_sent_size = 0;
     ret = wolfIP_ll_send_frame(&s, sub_idx, buf, send_len);
-    ck_assert_int_lt(ret, 0);
+    ck_assert_int_eq(ret, 0);
     ck_assert_uint_eq((uint32_t)last_frame_sent_size, 0u);
 }
 END_TEST
