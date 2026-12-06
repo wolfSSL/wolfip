@@ -52,7 +52,7 @@
  * (the linker gates any overflow). */
 #define MAX_TCPSOCKETS          2       /* listen + one client (passive close,
                                          * so no board-side TIME_WAIT slot) */
-#define MAX_UDPSOCKETS          2       /* DHCP only */
+#define MAX_UDPSOCKETS          1       /* DHCP only */
 #define MAX_ICMPSOCKETS         1
 #define RXBUF_SIZE              (LINK_MTU * 6)
 #define TXBUF_SIZE              (LINK_MTU * 6)
