@@ -47,7 +47,7 @@ for (;;) {
 }
 ```
 
-`tc4xx_eth_init()` waits up to `TC4XX_ETH_LINK_TIMEOUT_MS` for auto-negotiation and returns success without a link, so the board still comes up with the cable out. Call `tc4xx_eth_link_update()` periodically so the MAC follows the negotiated speed and duplex when the link comes up later.
+`tc4xx_eth_init()` waits up to `TC4XX_ETH_LINK_TIMEOUT_MS` for auto-negotiation and returns success without a link, so the board still comes up with the cable out. Call `tc4xx_eth_link_update()` periodically so the MAC follows the negotiated speed and duplex when the link comes up later. Init always enables auto-negotiation. If the application later forces the PHY to a fixed 10 or 100 Mbit/s mode by clearing BMCR auto-negotiation enable, `tc4xx_eth_link_update()` follows the forced speed and duplex; a forced 1000 Mbit/s mode reads as no link.
 
 ## Configuration
 
