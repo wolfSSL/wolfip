@@ -805,7 +805,7 @@ START_TEST(test_tcp_input_closing_processes_ack)
     ck_assert_uint_eq(ts->sock.tcp.snd_una, 101U);
     ck_assert_uint_eq(ts->sock.tcp.bytes_in_flight, 0U);
     ck_assert_ptr_eq(fifo_peek(&ts->sock.tcp.txbuf), NULL);
-    ck_assert_int_eq(ts->sock.tcp.tmr_rto, NO_TIMER);
+    ck_assert_uint_eq(ts->sock.tcp.time_wait_timeout_active, 1U);
     ck_assert_uint_eq(ts->sock.tcp.ctrl_rto_active, 0U);
     ck_assert_uint_eq(ts->sock.tcp.ctrl_rto_retries, 0U);
 }

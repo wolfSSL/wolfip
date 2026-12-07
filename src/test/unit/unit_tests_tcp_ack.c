@@ -3955,6 +3955,7 @@ START_TEST(test_tcp_last_ack_closes_socket)
     ts->sock.tcp.state = TCP_LAST_ACK;
     ts->sock.tcp.last = 9;
     ts->sock.tcp.seq = 9;
+    ts->sock.tcp.fin_sent = 1;
     ts->local_ip = local_ip;
     ts->remote_ip = remote_ip;
     ts->src_port = local_port;
@@ -4007,6 +4008,7 @@ START_TEST(test_tcp_last_ack_closes_socket_delivers_closed_event)
     ts->sock.tcp.state = TCP_LAST_ACK;
     ts->sock.tcp.last = 9;
     ts->sock.tcp.seq = 9;
+    ts->sock.tcp.fin_sent = 1;
     ts->local_ip = local_ip;
     ts->remote_ip = remote_ip;
     ts->src_port = local_port;
@@ -4840,6 +4842,185 @@ START_TEST(test_tcp_recv_tracks_holes_and_sack_blocks)
 
     ck_assert_int_eq(queue_pop(&ts->sock.tcp.rxbuf, out, sizeof(out)), 2);
     ck_assert_mem_eq(out, "ab", 2);
+}
+END_TEST
+
+/* In-order 100 then 101 before a flush: the FIFO holds one ACK. */
+START_TEST(test_tcp_recv_in_order_acks_coalesce)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + 1];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+    uint32_t used;
+
+    wolfIP_init(&s);
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.state = TCP_ESTABLISHED;
+    ts->sock.tcp.ack = 100;
+    queue_init(&ts->sock.tcp.rxbuf, ts->rxmem, RXBUF_SIZE, 100);
+    fifo_init(&ts->sock.tcp.txbuf, ts->txmem, TXBUF_SIZE);
+
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + 1);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    seg->seq = ee32(100);
+    tcp_recv(ts, seg);
+    used = fifo_len(&ts->sock.tcp.txbuf);
+    ck_assert_uint_gt(used, 0);
+
+    seg->seq = ee32(101);
+    tcp_recv(ts, seg);
+    ck_assert_uint_eq(ts->sock.tcp.ack, 102);
+    ck_assert_uint_eq(fifo_len(&ts->sock.tcp.txbuf), used);
+}
+END_TEST
+
+/* OOO 101, OOO 102, then 100 before a flush: each adds an ACK to the FIFO. */
+START_TEST(test_tcp_recv_sack_acks_not_coalesced)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + 1];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+    uint32_t used;
+
+    wolfIP_init(&s);
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.state = TCP_ESTABLISHED;
+    ts->sock.tcp.sack_permitted = 1;
+    ts->sock.tcp.ack = 100;
+    queue_init(&ts->sock.tcp.rxbuf, ts->rxmem, RXBUF_SIZE, 100);
+    fifo_init(&ts->sock.tcp.txbuf, ts->txmem, TXBUF_SIZE);
+
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + 1);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    seg->seq = ee32(101);
+    tcp_recv(ts, seg);
+    used = fifo_len(&ts->sock.tcp.txbuf);
+    ck_assert_uint_gt(used, 0);
+
+    seg->seq = ee32(102);
+    tcp_recv(ts, seg);
+    ck_assert_uint_eq(ts->sock.tcp.rx_sack_count, 1);
+    ck_assert_uint_gt(fifo_len(&ts->sock.tcp.txbuf), used);
+    used = fifo_len(&ts->sock.tcp.txbuf);
+
+    seg->seq = ee32(100);
+    tcp_recv(ts, seg);
+    ck_assert_uint_eq(ts->sock.tcp.ack, 103);
+    ck_assert_uint_eq(ts->sock.tcp.rx_sack_count, 0);
+    ck_assert_uint_gt(fifo_len(&ts->sock.tcp.txbuf), used);
+}
+END_TEST
+
+/* Two in-order MSS, then a read that opens the window: the queued ACK, already
+ * at the two-advance cap, still takes the window update. */
+START_TEST(test_tcp_window_update_ack_coalesces)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + TCP_MSS_MAX];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+    struct wolfIP_tcp_seg *queued;
+    uint8_t data[2 * TCP_MSS_MAX];
+    uint16_t win;
+    uint32_t used;
+
+    wolfIP_init(&s);
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.state = TCP_ESTABLISHED;
+    ts->sock.tcp.ack = 100;
+    ts->sock.tcp.peer_mss = TCP_DEFAULT_MSS;
+    queue_init(&ts->sock.tcp.rxbuf, ts->rxmem, RXBUF_SIZE, 100);
+    fifo_init(&ts->sock.tcp.txbuf, ts->txmem, TXBUF_SIZE);
+
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + TCP_MSS_MAX);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    seg->seq = ee32(100);
+    tcp_recv(ts, seg);
+    used = fifo_len(&ts->sock.tcp.txbuf);
+    seg->seq = ee32(100 + TCP_MSS_MAX);
+    tcp_recv(ts, seg);
+    ck_assert_uint_eq(fifo_len(&ts->sock.tcp.txbuf), used);
+    queued = (struct wolfIP_tcp_seg *)(ts->txmem +
+            fifo_peek(&ts->sock.tcp.txbuf)->pos + sizeof(struct pkt_desc));
+    win = queued->win;
+
+    ck_assert_int_eq(queue_pop(&ts->sock.tcp.rxbuf, data, sizeof(data)),
+                     2 * TCP_MSS_MAX);
+    tcp_send_ack(ts);
+    ck_assert_uint_eq(fifo_len(&ts->sock.tcp.txbuf), used);
+    ck_assert_uint_ne(queued->win, win);
+}
+END_TEST
+
+/* Scale 4, ack 20 behind: window 100 -> 102, rcv_edge moves to the new edge;
+ * same ack leaves the window alone; a sum past 0xFFFF clamps. */
+START_TEST(test_tcp_win_at_ack_scaled_keeps_right_edge)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+
+    wolfIP_init(&s);
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.ack = 1000;
+    ts->sock.tcp.ws_enabled = 1;
+    ts->sock.tcp.rcv_wscale = 4;
+    ts->sock.tcp.rcv_edge_valid = 1;
+    ts->sock.tcp.rcv_edge = 1000 + (100U << 4);
+
+    ck_assert_uint_eq(tcp_win_at_ack(ts, 980, 100), 102);
+    ck_assert_uint_eq(ts->sock.tcp.rcv_edge, 980 + (102U << 4));
+    ck_assert_uint_eq(tcp_win_at_ack(ts, 1000, 100), 100);
+    ck_assert_uint_eq(tcp_win_at_ack(ts, 980, 0xFFFF), 0xFFFF);
+}
+END_TEST
+
+/* Two uncacheable OOO segments before a flush: each adds a duplicate ACK. */
+START_TEST(test_tcp_recv_dup_acks_not_coalesced)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + TCP_MSS_MAX + 1];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+    uint32_t used;
+
+    wolfIP_init(&s);
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.state = TCP_ESTABLISHED;
+    ts->sock.tcp.ack = 100;
+    queue_init(&ts->sock.tcp.rxbuf, ts->rxmem, RXBUF_SIZE, 100);
+    fifo_init(&ts->sock.tcp.txbuf, ts->txmem, TXBUF_SIZE);
+
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + TCP_MSS_MAX + 1);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    seg->seq = ee32(2000);
+    tcp_recv(ts, seg);
+    used = fifo_len(&ts->sock.tcp.txbuf);
+    ck_assert_uint_gt(used, 0);
+
+    tcp_recv(ts, seg);
+    ck_assert_uint_eq(ts->sock.tcp.rx_sack_count, 0);
+    ck_assert_uint_gt(fifo_len(&ts->sock.tcp.txbuf), used);
 }
 END_TEST
 

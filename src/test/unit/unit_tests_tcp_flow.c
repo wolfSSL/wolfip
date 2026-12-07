@@ -6508,6 +6508,20 @@ static int llk_child_fin_sent(struct wolfIP *s, uint32_t *last)
     return sd;
 }
 
+static int llk_child_fin_wait_2(struct wolfIP *s, uint32_t *last)
+{
+    int sd;
+
+    sd = llk_child_fin_sent(s, last);
+    inject_tcp_segment(s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, *last + 1,
+                       TCP_FLAG_ACK);
+    (void)wolfIP_poll(s, 4);
+    ck_assert_int_eq(s->tcpsockets[SOCKET_UNMARK(sd)].sock.tcp.state,
+                     TCP_FIN_WAIT_2);
+    return sd;
+}
+
 START_TEST(test_sock_abort_fin_wait_1_rst_covers_sent_fin)
 {
     struct wolfIP s;
@@ -6532,13 +6546,8 @@ START_TEST(test_sock_abort_fin_wait_2_rst_covers_acked_fin)
     struct tsocket *ts;
     const struct wolfIP_tcp_seg *out;
 
-    sd = llk_child_fin_sent(&s, &last);
+    sd = llk_child_fin_wait_2(&s, &last);
     ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
-    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
-                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
-                       TCP_FLAG_ACK);
-    (void)wolfIP_poll(&s, 4);
-    ck_assert_int_eq(ts->sock.tcp.state, TCP_FIN_WAIT_2);
 
     ck_assert_int_eq(wolfIP_sock_abort(&s, sd), 0);
     out = llk_last_tcp();
@@ -6546,6 +6555,505 @@ START_TEST(test_sock_abort_fin_wait_2_rst_covers_acked_fin)
     ck_assert_uint_eq(out->flags, TCP_FLAG_RST | TCP_FLAG_ACK);
     ck_assert_uint_eq(ee32(out->seq), last + 1);
     ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* FIN requeued by the RTO, then acked: the abort RST still covers the FIN. */
+START_TEST(test_sock_abort_fin_wait_2_rst_covers_rto_fin)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_child_fin_sent(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    tcp_rto_cb(ts);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_FIN_WAIT_2);
+    ck_assert_int_eq(wolfIP_sock_abort(&s, sd), 0);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_RST | TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+}
+END_TEST
+
+/* TX FIFO full of unsent data: the direct ACK carries the first unsent seq. */
+START_TEST(test_tcp_ack_txbuf_full_uses_first_unsent_seq)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t seq;
+    uint32_t frames_before;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+    uint8_t buf[512];
+
+    sd = llk_accepted_child(&s);
+    ck_assert_int_ge(sd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    seq = ts->sock.tcp.seq;
+    memset(buf, 0xA5, sizeof(buf));
+    while (wolfIP_sock_send(&s, sd, buf, sizeof(buf), 0) > 0)
+        ;
+    ck_assert_uint_ne(ts->sock.tcp.seq, seq);
+    frames_before = last_frame_sent_count;
+    tcp_send_ack(ts);
+    ck_assert_uint_eq(last_frame_sent_count, frames_before + 1);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), seq);
+}
+END_TEST
+
+/* Peer FIN in FIN_WAIT_2: TIME_WAIT, and the ACK has seq last + 1, ack 3. */
+START_TEST(test_tcp_fin_wait_2_ack_of_peer_fin_skips_own_fin)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    (void)wolfIP_poll(&s, 5);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
+}
+END_TEST
+
+/* Simultaneous close: the polled ACK of the peer FIN has seq last + 1. */
+START_TEST(test_tcp_closing_ack_of_peer_fin_skips_own_fin)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_child_fin_sent(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_CLOSING);
+    (void)wolfIP_poll(&s, 5);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
+}
+END_TEST
+
+/* FIN_WAIT_2 entered 100 ms before the tick passes 2^32: expires on time. */
+START_TEST(test_tcp_fin_wait_2_timeout_across_tick_wrap)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+
+    sd = llk_child_fin_sent(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    s.last_tick = 0xFFFFFF9CU;
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_FIN_WAIT_2);
+    (void)wolfIP_poll(&s, 0xFFFFFF9CU + (uint64_t)TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Peer data at 50 s in FIN_WAIT_2: the timeout restarts from there. */
+START_TEST(test_tcp_fin_wait_2_data_restarts_timeout)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + 1];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    (void)wolfIP_poll(&s, 50000);
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + 1);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    seg->seq = ee32(ts->sock.tcp.ack);
+    tcp_recv(ts, seg);
+    (void)wolfIP_poll(&s, 5 + TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_FIN_WAIT_2);
+    (void)wolfIP_poll(&s, 50000 + TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Out-of-order peer data at 50 s in FIN_WAIT_2 also restarts the timeout. */
+START_TEST(test_tcp_fin_wait_2_ooo_data_restarts_timeout)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + 1];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    (void)wolfIP_poll(&s, 50000);
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + 1);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    seg->seq = ee32(ts->sock.tcp.ack + 10);
+    tcp_recv(ts, seg);
+    (void)wolfIP_poll(&s, 5 + TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_FIN_WAIT_2);
+    (void)wolfIP_poll(&s, 50000 + TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Data resent at 50 s over two OOO slots filled at 10 s expires from 10 s. */
+START_TEST(test_tcp_fin_wait_2_ooo_retransmit_keeps_timeout)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    uint32_t ack;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + 100];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    ack = ts->sock.tcp.ack;
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + 100);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    (void)wolfIP_poll(&s, 10000);
+    seg->seq = ee32(ack + 200);
+    tcp_recv(ts, seg);
+    seg->seq = ee32(ack + 100);
+    tcp_recv(ts, seg);
+    (void)wolfIP_poll(&s, 50000);
+    seg->seq = ee32(ack + 150);
+    tcp_recv(ts, seg);
+    (void)wolfIP_poll(&s, 5 + TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_FIN_WAIT_2);
+    (void)wolfIP_poll(&s, 10000 + TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Peer data at 50 s and 100 s in FIN_WAIT_2: closed at twice the timeout. */
+START_TEST(test_tcp_fin_wait_2_data_extension_capped)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + 1];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + 1);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    (void)wolfIP_poll(&s, 50000);
+    seg->seq = ee32(ts->sock.tcp.ack);
+    tcp_recv(ts, seg);
+    (void)wolfIP_poll(&s, 100000);
+    seg->seq = ee32(ts->sock.tcp.ack);
+    tcp_recv(ts, seg);
+    (void)wolfIP_poll(&s, 2U * TCP_FIN_WAIT_2_TIMEOUT_MS - 1000);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_FIN_WAIT_2);
+    (void)wolfIP_poll(&s, 5 + 2U * TCP_FIN_WAIT_2_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Three 100-byte segments in one poll: two ACKs, at 2 and 3 segments. */
+START_TEST(test_tcp_ack_coalesce_caps_at_two_segments)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t i;
+    uint32_t ack;
+    uint32_t edge;
+    uint8_t shift;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+    uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + 100];
+    struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
+
+    sd = llk_accepted_child(&s);
+    ck_assert_int_ge(sd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    ack = ts->sock.tcp.ack;
+    memset(seg, 0, sizeof(seg_buf));
+    seg->ip.len = ee16(IP_HEADER_LEN + TCP_HEADER_LEN + 100);
+    seg->hlen = TCP_HEADER_LEN << 2;
+    for (i = 0; i < 3; i++) {
+        seg->seq = ee32(ack + i * 100U);
+        tcp_recv(ts, seg);
+    }
+    ck_assert_uint_eq(ts->sock.tcp.ack, ack + 300U);
+    mock_link_capture_reset();
+    (void)wolfIP_poll(&s, 5);
+    ck_assert_uint_eq(mock_sent_frames_count, 2U);
+    shift = ts->sock.tcp.ws_enabled ? ts->sock.tcp.rcv_wscale : 0;
+    out = (const struct wolfIP_tcp_seg *)mock_sent_frames[0];
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->ack), ack + 200U);
+    edge = ee32(out->ack) + ((uint32_t)ee16(out->win) << shift);
+    out = (const struct wolfIP_tcp_seg *)mock_sent_frames[1];
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->ack), ack + 300U);
+    ck_assert_uint_eq(edge,
+            ee32(out->ack) + ((uint32_t)ee16(out->win) << shift));
+}
+END_TEST
+
+/* Full table: the reclaimed TIME_WAIT child sends its queued ACK first. */
+START_TEST(test_tcp_reclaim_time_wait_sends_queued_ack)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    uint32_t frames_before;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    take_tcp_slots_except(&s, SOCKET_UNMARK(sd));
+    frames_before = last_frame_sent_count;
+    ck_assert_int_ge(wolfIP_sock_socket(&s, AF_INET, IPSTACK_SOCK_STREAM,
+            WI_IPPROTO_TCP), 0);
+    ck_assert_int_ne(ts->sock.tcp.state, TCP_TIME_WAIT);
+    ck_assert_uint_eq(last_frame_sent_count, frames_before + 1);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
+}
+END_TEST
+
+/* CLOSING -> TIME_WAIT with a re-queued FIN unsent: abort ACKs at last + 1. */
+START_TEST(test_tcp_abort_time_wait_from_closing_counts_fin)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    uint32_t frames_before;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_accepted_child(&s);
+    ck_assert_int_ge(sd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    ck_assert_int_eq(wolfIP_sock_close(&s, sd), 0);
+    last = ts->sock.tcp.last;
+    (void)wolfIP_poll(&s, 3);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_CLOSING);
+    tcp_rto_cb(ts);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 3, last + 1,
+                       TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    frames_before = last_frame_sent_count;
+    ck_assert_int_eq(wolfIP_sock_abort(&s, sd), 0);
+    ck_assert_uint_eq(last_frame_sent_count, frames_before + 1);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
+}
+END_TEST
+
+/* Abort in TIME_WAIT with the ACK only retry-pending: the ACK goes out. */
+START_TEST(test_tcp_abort_time_wait_sends_retry_pending_ack)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    uint32_t frames_before;
+    struct tsocket *ts;
+    const struct wolfIP_tcp_seg *out;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    (void)wolfIP_poll(&s, 5);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    ts->sock.tcp.ack_retry_pending = 1;
+    frames_before = last_frame_sent_count;
+    ck_assert_int_eq(wolfIP_sock_abort(&s, sd), 0);
+    ck_assert_int_eq(ts->proto, 0);
+    ck_assert_uint_eq(last_frame_sent_count, frames_before + 1);
+    out = llk_last_tcp();
+    ck_assert_ptr_nonnull(out);
+    ck_assert_uint_eq(out->flags, TCP_FLAG_ACK);
+    ck_assert_uint_eq(ee32(out->seq), last + 1);
+    ck_assert_uint_eq(ee32(out->ack), 3);
+}
+END_TEST
+
+/* Retransmitted peer FIN at 30 s in TIME_WAIT: the timeout restarts. */
+START_TEST(test_tcp_time_wait_fin_restarts_timeout)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    (void)wolfIP_poll(&s, 30000);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    (void)wolfIP_poll(&s, 5 + TCP_TIME_WAIT_TIMEOUT_MS);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    (void)wolfIP_poll(&s, 30000 + TCP_TIME_WAIT_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Unsent retransmit left after our FIN is acked: TIME_WAIT keeps its timer. */
+START_TEST(test_tcp_time_wait_stale_retransmit_keeps_timeout)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+    uint8_t buf[100];
+
+    sd = llk_accepted_child(&s);
+    ck_assert_int_ge(sd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    memset(buf, 0x5A, sizeof(buf));
+    ck_assert_int_eq(wolfIP_sock_send(&s, sd, buf, sizeof(buf), 0),
+                     (int)sizeof(buf));
+    ck_assert_int_eq(wolfIP_sock_close(&s, sd), 0);
+    (void)wolfIP_poll(&s, 3);
+    last = ts->sock.tcp.last;
+    tcp_rto_cb(ts);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    (void)wolfIP_poll(&s, 4);
+    (void)wolfIP_poll(&s, 10000);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    (void)wolfIP_poll(&s, 4 + TCP_TIME_WAIT_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* ACK-less FIN at 20 s, stale-seq FIN at 30 s: TIME_WAIT is not restarted. */
+START_TEST(test_tcp_time_wait_stale_fin_keeps_timeout)
+{
+    struct wolfIP s;
+    int sd;
+    uint32_t last;
+    struct tsocket *ts;
+
+    sd = llk_child_fin_wait_2(&s, &last);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    (void)wolfIP_poll(&s, 20000);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 2, 0, TCP_FLAG_FIN);
+    (void)wolfIP_poll(&s, 30000);
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, LLK_ATT_IP, LLK_LOCAL_IP,
+                       41000, (uint16_t)LLK_LISTEN_PORT, 1, last + 1,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_TIME_WAIT);
+    (void)wolfIP_poll(&s, 5 + TCP_TIME_WAIT_TIMEOUT_MS);
+    ck_assert_int_eq(ts->proto, 0);
+}
+END_TEST
+
+/* FIN queued by close(): last. Sent, then re-queued by the RTO: last + 1. */
+START_TEST(test_tcp_first_unsent_seq_counts_fin_once_sent)
+{
+    struct wolfIP s;
+    int sd;
+    struct tsocket *ts;
+    uint32_t last;
+
+    sd = llk_accepted_child(&s);
+    ck_assert_int_ge(sd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    ck_assert_int_eq(wolfIP_sock_close(&s, sd), 0);
+    last = ts->sock.tcp.last;
+    ck_assert_uint_eq(tcp_first_unsent_seq(ts), last);
+
+    (void)wolfIP_poll(&s, 3);
+    ck_assert_ptr_null(fifo_peek(&ts->sock.tcp.txbuf));
+    tcp_rto_cb(ts);
+    ck_assert_uint_eq(ts->sock.tcp.ctrl_rto_retries, 1);
+    ck_assert_ptr_nonnull(fifo_peek(&ts->sock.tcp.txbuf));
+    ck_assert_uint_eq(tcp_first_unsent_seq(ts), last + 1);
+}
+END_TEST
+
+/* FIN held back by the driver across an RTO: pure ACKs still use last. */
+START_TEST(test_tcp_first_unsent_seq_ignores_blocked_fin)
+{
+    struct wolfIP s;
+    int sd;
+    struct tsocket *ts;
+    uint32_t last;
+
+    sd = llk_accepted_child(&s);
+    ck_assert_int_ge(sd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(sd)];
+    ck_assert_int_eq(wolfIP_sock_close(&s, sd), 0);
+    last = ts->sock.tcp.last;
+
+    mock_send_eagain_armed = 1;
+    (void)wolfIP_poll(&s, 3);
+    ck_assert_ptr_nonnull(fifo_peek(&ts->sock.tcp.txbuf));
+    tcp_rto_cb(ts);
+    ck_assert_uint_eq(ts->sock.tcp.ctrl_rto_retries, 1);
+    ck_assert_uint_eq(tcp_first_unsent_seq(ts), last);
 }
 END_TEST
 

@@ -3890,4 +3890,60 @@ START_TEST(test_sock6_tcp_no_route_abort_of_established_does_not_recurse)
 }
 END_TEST
 
+/* Abort of a TIME_WAIT socket with an ACK to send and no route: slot freed. */
+START_TEST(test_sock6_tcp_no_route_abort_of_time_wait_does_not_recurse)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint64_t now = 0;
+    int fd;
+
+    sock6_setup(&s);
+    sock6_ready(&s, &now);
+
+    fd = wolfIP_sock_socket(&s, AF_INET6, IPSTACK_SOCK_STREAM, 0);
+    ck_assert_int_ge(fd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(fd)];
+    ts->if_idx = TEST_PRIMARY_IF;
+    ts->peer_is_v6 = 1;
+    ts->src_port = 40000;
+    ts->dst_port = 80;
+    ck_assert_int_eq(atoip6("2001:db8:9::1", &ts->remote_ip6), 0);
+    ts->sock.tcp.state = TCP_TIME_WAIT;
+    ts->sock.tcp.ack_retry_pending = 1;
+
+    ck_assert_int_eq(wolfIP_sock_abort(&s, fd), 0);
+    ck_assert_uint_eq(ts->proto, 0);
+}
+END_TEST
+
+/* Queued ACK of a TIME_WAIT socket flushed with no route: slot freed. */
+START_TEST(test_sock6_tcp_no_route_flush_in_time_wait_aborts)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint64_t now = 0;
+    int fd;
+
+    sock6_setup(&s);
+    sock6_ready(&s, &now);
+
+    fd = wolfIP_sock_socket(&s, AF_INET6, IPSTACK_SOCK_STREAM, 0);
+    ck_assert_int_ge(fd, 0);
+    ts = &s.tcpsockets[SOCKET_UNMARK(fd)];
+    ts->if_idx = TEST_PRIMARY_IF;
+    ts->peer_is_v6 = 1;
+    ts->src_port = 40000;
+    ts->dst_port = 80;
+    ck_assert_int_eq(atoip6("2001:db8:9::1", &ts->remote_ip6), 0);
+    ts->sock.tcp.state = TCP_TIME_WAIT;
+    tcp_send_ack(ts);
+    ck_assert_ptr_nonnull(fifo_peek(&ts->sock.tcp.txbuf));
+
+    now += 100;
+    wolfIP_poll(&s, now);
+    ck_assert_uint_eq(ts->proto, 0);
+}
+END_TEST
+
 #endif /* WOLFIP_IPV6 */

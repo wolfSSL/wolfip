@@ -636,7 +636,7 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_utils, test_tcp_rto_cb_fin_wait_1_no_data_requeues_finack);
     tcase_add_test(tc_utils, test_tcp_rto_cb_fin_wait_1_no_data_full_txbuf_keeps_retry_budget);
     tcase_add_test(tc_utils, test_tcp_ack_fin_wait_1_ack_of_fin_moves_to_fin_wait_2_and_arms_timeout);
-    tcase_add_test(tc_utils, test_tcp_ack_closing_ack_of_fin_moves_to_time_wait_and_stops_timer);
+    tcase_add_test(tc_utils, test_tcp_ack_closing_ack_of_fin_arms_time_wait);
     tcase_add_test(tc_utils, test_tcp_rto_cb_closing_no_data_requeues_finack);
     tcase_add_test(tc_utils, test_tcp_rto_cb_closing_ctrl_maxretries_closes_socket);
     tcase_add_test(tc_utils, test_tcp_rto_cb_closing_with_data_retransmits_data);
@@ -686,6 +686,24 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_utils, test_sock_abort_without_peer_sends_nothing);
     tcase_add_test(tc_utils, test_sock_abort_fin_wait_1_rst_covers_sent_fin);
     tcase_add_test(tc_utils, test_sock_abort_fin_wait_2_rst_covers_acked_fin);
+    tcase_add_test(tc_utils, test_sock_abort_fin_wait_2_rst_covers_rto_fin);
+    tcase_add_test(tc_utils, test_tcp_ack_txbuf_full_uses_first_unsent_seq);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_ack_of_peer_fin_skips_own_fin);
+    tcase_add_test(tc_utils, test_tcp_closing_ack_of_peer_fin_skips_own_fin);
+    tcase_add_test(tc_utils, test_tcp_first_unsent_seq_counts_fin_once_sent);
+    tcase_add_test(tc_utils, test_tcp_first_unsent_seq_ignores_blocked_fin);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_timeout_across_tick_wrap);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_data_restarts_timeout);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_ooo_data_restarts_timeout);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_ooo_retransmit_keeps_timeout);
+    tcase_add_test(tc_utils, test_tcp_fin_wait_2_data_extension_capped);
+    tcase_add_test(tc_utils, test_tcp_ack_coalesce_caps_at_two_segments);
+    tcase_add_test(tc_utils, test_tcp_reclaim_time_wait_sends_queued_ack);
+    tcase_add_test(tc_utils, test_tcp_abort_time_wait_from_closing_counts_fin);
+    tcase_add_test(tc_utils, test_tcp_abort_time_wait_sends_retry_pending_ack);
+    tcase_add_test(tc_utils, test_tcp_time_wait_stale_fin_keeps_timeout);
+    tcase_add_test(tc_utils, test_tcp_time_wait_stale_retransmit_keeps_timeout);
+    tcase_add_test(tc_utils, test_tcp_time_wait_fin_restarts_timeout);
     tcase_add_test(tc_utils, test_listener_close_resets_parked_syn_rcvd_child);
     tcase_add_test(tc_utils, test_sock_abort_queued_data_rst_at_snd_una);
     tcase_add_test(tc_utils, test_sock_abort_preaccept_listener_stops_listening);
@@ -838,6 +856,11 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_utils, test_tcp_merge_sack_blocks_adjacent_and_disjoint);
     tcase_add_test(tc_utils, test_tcp_merge_sack_blocks_wrap_order);
     tcase_add_test(tc_utils, test_tcp_recv_tracks_holes_and_sack_blocks);
+    tcase_add_test(tc_utils, test_tcp_recv_in_order_acks_coalesce);
+    tcase_add_test(tc_utils, test_tcp_recv_sack_acks_not_coalesced);
+    tcase_add_test(tc_utils, test_tcp_recv_dup_acks_not_coalesced);
+    tcase_add_test(tc_utils, test_tcp_win_at_ack_scaled_keeps_right_edge);
+    tcase_add_test(tc_utils, test_tcp_window_update_ack_coalesces);
     tcase_add_test(tc_utils, test_tcp_rebuild_rx_sack_right_edge_wraps);
     tcase_add_test(tc_utils, test_tcp_rebuild_rx_sack_triggering_block_first);
     tcase_add_test(tc_utils, test_tcp_recv_ooo_table_full_does_not_sack_discarded_segment);
@@ -1451,6 +1474,8 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_proto, test_sock6_tcp_af_inet_listener_ignores_ipv6);
     tcase_add_test(tc_proto, test_sock6_tcp_no_route_aborts_the_connection);
     tcase_add_test(tc_proto, test_sock6_tcp_no_route_abort_of_established_does_not_recurse);
+    tcase_add_test(tc_proto, test_sock6_tcp_no_route_abort_of_time_wait_does_not_recurse);
+    tcase_add_test(tc_proto, test_sock6_tcp_no_route_flush_in_time_wait_aborts);
 
     /* ICMPv6: error messages (RFC 4443) and sockets. */
     tcase_add_test(tc_proto, test_icmp6_udp_port_unreachable);
@@ -1845,10 +1870,15 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_core, test_rst_listener_fallback_clears_tx_fifo);
     tcase_add_test(tc_core, test_no_stale_synack_after_accept_new_conn);
     tcase_add_test(tc_core, test_tcp_rto_cb_fin_wait_2_wrong_state_stops_timer);
+    tcase_add_test(tc_core, test_tcp_rto_cb_time_wait_wrong_state_stops_timer);
     tcase_add_test(tc_core, test_tcp_rto_cb_ctrl_not_needed_stops);
     tcase_add_test(tc_core, test_tcp_rto_cb_ctrl_maxretries_nonlistener_closes);
     tcase_add_test(tc_core, test_tcp_rto_cb_ctrl_rearm_heap_full_closes);
     tcase_add_test(tc_core, test_tcp_fin_wait_2_timeout_start_heap_full_leaves_flag_clear);
+    tcase_add_test(tc_core, test_tcp_rto_cb_fin_wait_2_rearm_heap_full_closes);
+    tcase_add_test(tc_core, test_tcp_time_wait_heap_full_aborts_with_ack);
+    tcase_add_test(tc_core, test_tcp_closing_heap_full_aborts_with_ack);
+    tcase_add_test(tc_core, test_tcp_time_wait_restart_heap_full_aborts);
     tcase_add_test(tc_core, test_tcp_preaccept_timeout_start_heap_full_leaves_flag_clear);
     tcase_add_test(tc_core, test_sock_connect_tcp_heap_full_does_not_pin_syn_sent);
     tcase_add_test(tc_core, test_sock_connect_tcp_heap_full_drops_queued_syn);
