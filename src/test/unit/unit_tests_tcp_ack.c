@@ -4921,7 +4921,8 @@ START_TEST(test_tcp_recv_sack_acks_not_coalesced)
 }
 END_TEST
 
-/* In-order MSS, then a read that opens the window: the queued ACK takes it. */
+/* Two in-order MSS, then a read that opens the window: the queued ACK, already
+ * at the two-advance cap, still takes the window update. */
 START_TEST(test_tcp_window_update_ack_coalesces)
 {
     struct wolfIP s;
@@ -4929,7 +4930,7 @@ START_TEST(test_tcp_window_update_ack_coalesces)
     uint8_t seg_buf[sizeof(struct wolfIP_tcp_seg) + TCP_MSS_MAX];
     struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)seg_buf;
     struct wolfIP_tcp_seg *queued;
-    uint8_t data[TCP_MSS_MAX];
+    uint8_t data[2 * TCP_MSS_MAX];
     uint16_t win;
     uint32_t used;
 
@@ -4950,15 +4951,43 @@ START_TEST(test_tcp_window_update_ack_coalesces)
     seg->seq = ee32(100);
     tcp_recv(ts, seg);
     used = fifo_len(&ts->sock.tcp.txbuf);
+    seg->seq = ee32(100 + TCP_MSS_MAX);
+    tcp_recv(ts, seg);
+    ck_assert_uint_eq(fifo_len(&ts->sock.tcp.txbuf), used);
     queued = (struct wolfIP_tcp_seg *)(ts->txmem +
             fifo_peek(&ts->sock.tcp.txbuf)->pos + sizeof(struct pkt_desc));
     win = queued->win;
 
     ck_assert_int_eq(queue_pop(&ts->sock.tcp.rxbuf, data, sizeof(data)),
-                     TCP_MSS_MAX);
+                     2 * TCP_MSS_MAX);
     tcp_send_ack(ts);
     ck_assert_uint_eq(fifo_len(&ts->sock.tcp.txbuf), used);
     ck_assert_uint_ne(queued->win, win);
+}
+END_TEST
+
+/* Scale 4, ack 20 behind: window 100 -> 102, rcv_edge moves to the new edge;
+ * same ack leaves the window alone; a sum past 0xFFFF clamps. */
+START_TEST(test_tcp_win_at_ack_scaled_keeps_right_edge)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+
+    wolfIP_init(&s);
+    ts = &s.tcpsockets[0];
+    memset(ts, 0, sizeof(*ts));
+    ts->proto = WI_IPPROTO_TCP;
+    ts->S = &s;
+    ts->sock.tcp.ack = 1000;
+    ts->sock.tcp.ws_enabled = 1;
+    ts->sock.tcp.rcv_wscale = 4;
+    ts->sock.tcp.rcv_edge_valid = 1;
+    ts->sock.tcp.rcv_edge = 1000 + (100U << 4);
+
+    ck_assert_uint_eq(tcp_win_at_ack(ts, 980, 100), 102);
+    ck_assert_uint_eq(ts->sock.tcp.rcv_edge, 980 + (102U << 4));
+    ck_assert_uint_eq(tcp_win_at_ack(ts, 1000, 100), 100);
+    ck_assert_uint_eq(tcp_win_at_ack(ts, 980, 0xFFFF), 0xFFFF);
 }
 END_TEST
 
