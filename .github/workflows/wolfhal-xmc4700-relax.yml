@@ -1,0 +1,36 @@
+name: wolfHAL XMC4700 Relax Kit Build
+
+on:
+  push:
+    branches: [ 'master', 'main', 'release/**' ]
+  pull_request:
+    branches: [ '*' ]
+
+jobs:
+  wolfhal_xmc4700_relax_build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      # wolfHAL comes from the lib/wolfHAL submodule.
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install ARM toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Build XMC4700 port
+        run: |
+          set -euo pipefail
+          make -C src/port/xmc4700 \
+            CC=arm-none-eabi-gcc OBJCOPY=arm-none-eabi-objcopy
+
+      - name: Verify binary
+        run: |
+          set -euo pipefail
+          test -f src/port/xmc4700/app.bin
+          arm-none-eabi-size src/port/xmc4700/app.elf
