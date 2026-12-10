@@ -1,0 +1,7 @@
+*.o
+*.elf
+*.bin
+*.uf2
+*.map
+target.ld
+build.cfg

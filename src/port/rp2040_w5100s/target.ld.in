@@ -1,0 +1,121 @@
+/* RP2040 linker script template, run through the C preprocessor.
+ *
+ * XIP flash : 2 MB W25Q16 at 0x10000000
+ * SRAM      : 256 KB at 0x20000000 (the two 4 KB scratch banks above it are
+ *             left alone; the boot ROM runs boot2 from the top of them)
+ *
+ * Standalone: the first 256 bytes are the checksummed second-stage boot and
+ * the vector table follows at 0x10000100, where boot2 expects it.
+ * WOLFBOOT_APP: the image starts with its vector table, after the wolfBoot
+ * image header in the BOOT partition.
+ * The W5100S, SPI and GPIO drivers always run from SRAM. RAM_CODE: the
+ * TCP/IP stack and the libgcc helpers it leans on are copied there too.
+ */
+#ifndef STACK_SIZE
+#define STACK_SIZE 0x2000
+#endif
+
+MEMORY
+{
+#ifdef WOLFBOOT_APP
+    FLASH (rx)  : ORIGIN = WOLFBOOT_APP_ORIGIN, LENGTH = WOLFBOOT_APP_LENGTH
+#else
+    FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 2M
+#endif
+    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 256K
+}
+
+_estack = ORIGIN(RAM) + LENGTH(RAM);
+_sidata = LOADADDR(.data);
+
+SECTIONS
+{
+#ifndef WOLFBOOT_APP
+    .boot2 :
+    {
+        KEEP(*(.boot2))
+    } > FLASH
+
+    ASSERT(SIZEOF(.boot2) == 256, "boot2 must be exactly 256 bytes")
+#endif
+
+    .isr_vector :
+    {
+        KEEP(*(.isr_vector))
+    } > FLASH
+
+    .text :
+    {
+#ifdef RAM_CODE
+        *(EXCLUDE_FILE(*wolfip.o *w5100s_eth.o *pl022_spi.o *rp2040_gpio.o *reg.o *wolfhal_eth.o *rp2040_periph.o *_udivsi3.o *_divsi3.o *_aeabi_uldivmod.o *_udivmoddi4.o *_muldi3.o) .text*)
+        *(EXCLUDE_FILE(*wolfip.o *w5100s_eth.o) .rodata*)
+#else
+        *(EXCLUDE_FILE(*w5100s_eth.o *pl022_spi.o *rp2040_gpio.o *reg.o *wolfhal_eth.o) .text*)
+        *(.rodata*)
+#endif
+        *(.ARM.extab* .gnu.linkonce.armextab.*)
+        *(.ARM.exidx* .gnu.linkonce.armexidx.*)
+        *(.glue_7)
+        *(.glue_7t)
+        *(.eh_frame)
+    } > FLASH
+
+    .preinit_array :
+    {
+        __preinit_array_start = .;
+        KEEP(*(.preinit_array*))
+        __preinit_array_end = .;
+    } > FLASH
+
+    .init_array :
+    {
+        __init_array_start = .;
+        KEEP(*(.init_array*))
+        __init_array_end = .;
+    } > FLASH
+
+    .fini_array :
+    {
+        __fini_array_start = .;
+        KEEP(*(.fini_array*))
+        __fini_array_end = .;
+    } > FLASH
+
+    .data :
+    {
+        _sdata = .;
+        *(.ramcode*)
+        /* wolfHAL flash driver routines that run with XIP off */
+        *(.ramfunc*)
+        *w5100s_eth.o(.text*)
+        *pl022_spi.o(.text*)
+        *rp2040_gpio.o(.text*)
+        *reg.o(.text*)
+        *wolfhal_eth.o(.text*)
+#ifdef RAM_CODE
+        *wolfip.o(.text* .rodata*)
+        *w5100s_eth.o(.rodata*)
+        *rp2040_periph.o(.text*)
+        *_udivsi3.o(.text*)
+        *_divsi3.o(.text*)
+        *_aeabi_uldivmod.o(.text*)
+        *_udivmoddi4.o(.text*)
+        *_muldi3.o(.text*)
+#endif
+        *(.data*)
+        . = ALIGN(4);
+        _edata = .;
+    } > RAM AT > FLASH
+
+    .bss (NOLOAD) :
+    {
+        _sbss = .;
+        *(.bss*)
+        *(COMMON)
+        . = ALIGN(4);
+        _ebss = .;
+    } > RAM
+
+    _heap_start = _ebss;
+    _heap_limit = ORIGIN(RAM) + LENGTH(RAM) - STACK_SIZE;
+}

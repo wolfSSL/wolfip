@@ -90,6 +90,16 @@
     "skip_sections": ""
   },
   {
+    "target_name": "rp2040-w5100s",
+    "setup_cmd": "sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi",
+    "build_cmd": "make -C src/port/rp2040_w5100s clean && make -j$(nproc) -C src/port/rp2040_w5100s LDFLAGS=\"-nostdlib -T target.ld -Wl,-gc-sections -Wl,-Map=app.map\"",
+    "elf": "src/port/rp2040_w5100s/app.elf",
+    "ld": "src/port/rp2040_w5100s/target.ld",
+    "map_file": "src/port/rp2040_w5100s/app.map",
+    "linker_vars": "",
+    "skip_sections": ""
+  },
+  {
     "target_name": "amd-zcu102-ocm",
     "setup_cmd": "mkdir -p $HOME/toolchains && ([ -d $HOME/toolchains/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf ] || (curl -fSL --retry 3 --retry-delay 5 -o /tmp/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/14.3.rel1/binrel/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf.tar.xz && tar -xf /tmp/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf.tar.xz -C $HOME/toolchains)) && echo \"$HOME/toolchains/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/bin\" >> \"$GITHUB_PATH\"",
     "build_cmd": "make -C src/port/amd/boards/zcu102 clean && make -j$(nproc) -C src/port/amd/boards/zcu102 CROSS_COMPILE=aarch64-none-elf- LAYOUT=ocm CFLAGS_EXTRA=\"-Wl,-Map=app.map\"",

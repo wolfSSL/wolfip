@@ -156,6 +156,8 @@ CPPCHECK_FLAGS=--enable=warning,performance,portability,missingInclude \
 			   --suppress=comparePointers:src/port/rp2350_cyw43439/startup_m33.c \
 			   --suppress=comparePointers:src/port/rp2350_cyw43439/startup_hazard3.c \
 			   --suppress=comparePointers:src/port/rp2350_cyw43439/syscalls.c \
+			   --suppress=comparePointers:src/port/rp2040_w5100s/startup.c \
+			   --suppress=comparePointers:src/port/rp2040_w5100s/syscalls.c \
 			   --suppress=unknownMacro:src/port/stm32h563/dot1x_client.c \
 			   --suppress=unknownMacro:src/port/stm32c5a3/startup.c \
 			   --suppress=syntaxError:src/port/amd/boards/versal/ota_store.c \
