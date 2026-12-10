@@ -158,9 +158,25 @@ extern "C" {
 /* ------------------------------------------------------------------------- */
 /* RNG */
 /* ------------------------------------------------------------------------- */
+#ifdef WOLFSSL_STM32_HWCRYPTO
+/* ENABLE_HWCRYPTO=1 (STM32H573): AES, HASH and RNG through wolfCrypt's
+ * register-level STM32 port; HMAC runs on the HASH peripheral too. The RNG
+ * seeds a Hash-DRBG; main.c still sets up the HSI48 kernel clock the RNG
+ * runs from. ECC stays on the SP Cortex-M
+ * assembly, which completes a P-256 handshake faster than the PKA does
+ * (WOLFSSL_STM32_PKA moves ECDSA sign and verify to the PKA). */
+#define WOLFSSL_STM32H5
+#define WOLFSSL_STM32_BARE
+#define STM32_CRYPTO
+#define STM32_HASH
+#define STM32_RNG
+#define NO_AES_192               /* the AES peripheral has no 192-bit keys */
+#define HAVE_HASHDRBG
+#else
 /* wc_GenerateSeed is implemented in main.c using the STM32 RNG peripheral. */
 #define CUSTOM_RAND_GENERATE_BLOCK custom_rand_gen_block
 int custom_rand_gen_block(unsigned char* output, unsigned int sz);
+#endif
 
 /* ------------------------------------------------------------------------- */
 /* Debug (uncomment for troubleshooting) */
