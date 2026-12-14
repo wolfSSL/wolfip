@@ -1362,6 +1362,7 @@ struct tcpsocket {
     uint8_t early_rexmit_done;
     uint8_t persist_backoff;
     uint8_t persist_active;
+    uint8_t persist_probe_sent;
     uint8_t persist_retries;
     uint8_t ctrl_rto_retries;
     uint8_t ctrl_rto_active;
@@ -4353,6 +4354,7 @@ static struct tsocket *tcp_new_socket(struct wolfIP *s)
             t->sock.tcp.early_rexmit_done = 0;
             t->sock.tcp.persist_backoff = 0;
             t->sock.tcp.persist_active = 0;
+            t->sock.tcp.persist_probe_sent = 0;
             t->sock.tcp.ctrl_rto_retries = 0;
             t->sock.tcp.ctrl_rto_active = 0;
             t->sock.tcp.last_early_rexmit_ack = 0;
@@ -5618,6 +5620,19 @@ static uint32_t tcp_tx_desc_payload_len(const struct tsocket *t,
     return seg_ip_len - seg_hdr_len;
 }
 
+/* Payload of seg not yet acked: an acked persist probe or a partial ACK
+ * leaves SND.UNA inside the segment. */
+static uint32_t tcp_seg_unacked_len(const struct tsocket *t,
+        const struct wolfIP_tcp_seg *seg, uint32_t seg_len)
+{
+    uint32_t seq = ee32(seg->seq);
+
+    if (tcp_seq_lt(seq, t->sock.tcp.snd_una) &&
+            tcp_seq_lt(t->sock.tcp.snd_una, tcp_seq_inc(seq, seg_len)))
+        return seg_len - (t->sock.tcp.snd_una - seq);
+    return seg_len;
+}
+
 /* Whether our FIN has gone out at least once. */
 static int tcp_fin_on_wire(const struct tsocket *t)
 {
@@ -5666,7 +5681,7 @@ static uint32_t tcp_snd_nxt(struct tsocket *t)
     return snd_nxt;
 }
 
-/* Payload length of the oldest unsent data segment, 0 when none is queued.
+/* Unacked payload of the oldest unsent data segment, 0 when none is queued.
  * ACKED descriptors are done (their cleanup pop runs later in the same
  * tcp_ack() pass), so they are not pending payload. */
 static uint32_t tcp_head_unsent_seg_len(struct tsocket *t)
@@ -5686,7 +5701,7 @@ static uint32_t tcp_head_unsent_seg_len(struct tsocket *t)
         seg_len = tcp_tx_desc_payload_len(t, desc, seg);
         if (seg_len > 0 && !(desc->flags & PKT_FLAG_SENT) &&
                 !(desc->flags & PKT_FLAG_ACKED))
-            return seg_len;
+            return tcp_seg_unacked_len(t, seg, seg_len);
         desc = fifo_next(&t->sock.tcp.txbuf, desc);
     }
     return 0;
@@ -5767,11 +5782,13 @@ static int tcp_send_zero_wnd_probe(struct tsocket *t)
                         TCP_MAX_OPTIONS_LEN + 1];
     struct wolfIP_tcp_seg *probe = (struct wolfIP_tcp_seg *)probe_frame;
     uint8_t probe_byte = 0;
+    uint8_t probe_flags = TCP_FLAG_ACK;
     uint32_t probe_seq;
     uint32_t probe_off = 0;
     uint8_t opt_len;
     uint32_t frame_len;
     unsigned int tx_if;
+    int send_ret = 0;
 #ifdef ETHERNET
     ip4 nexthop;
 #endif
@@ -5797,11 +5814,15 @@ static int tcp_send_zero_wnd_probe(struct tsocket *t)
             probe_seq = t->sock.tcp.snd_una;
             probe_off = probe_seq - seg_seq;
             probe_byte = payload[probe_off];
+            if (probe_off + 1U == seg_len)
+                probe_flags |= (uint8_t)(seg->flags & TCP_FLAG_PSH);
             break;
         }
         probe_seq = seg_seq;
         probe_off = 0;
         probe_byte = payload[probe_off];
+        if (seg_len == 1U)
+            probe_flags |= (uint8_t)(seg->flags & TCP_FLAG_PSH);
         break;
     }
     if (!desc)
@@ -5814,7 +5835,7 @@ static int tcp_send_zero_wnd_probe(struct tsocket *t)
     probe->seq = ee32(probe_seq);
     probe->ack = ee32(t->sock.tcp.ack);
     probe->hlen = ((20 + opt_len) << 2) & 0xF0;
-    probe->flags = TCP_FLAG_ACK;
+    probe->flags = probe_flags;
     probe->win = ee16(tcp_adv_win(t, 1));
     probe->data[opt_len] = probe_byte;
     frame_len = ETH_HEADER_LEN + IP_HEADER_LEN + TCP_HEADER_LEN + opt_len + 1;
@@ -5866,7 +5887,7 @@ static int tcp_send_zero_wnd_probe(struct tsocket *t)
 
             switch (esp_err) {
             case 1: /* send plaintext */
-                wolfIP_ll_send_frame(t->S, tx_if, probe, frame_len);
+                send_ret = wolfIP_ll_send_frame(t->S, tx_if, probe, frame_len);
             case 0: /* success */
                 break;
             default: /* error */
@@ -5874,13 +5895,13 @@ static int tcp_send_zero_wnd_probe(struct tsocket *t)
                 return -1;
             }
         } else {
-            wolfIP_ll_send_frame(t->S, tx_if, probe, frame_len);
+            send_ret = wolfIP_ll_send_frame(t->S, tx_if, probe, frame_len);
         }
 #else
-        wolfIP_ll_send_frame(t->S, tx_if, probe, frame_len);
+        send_ret = wolfIP_ll_send_frame(t->S, tx_if, probe, frame_len);
 #endif
     }
-    return 0;
+    return (send_ret < 0) ? -1 : 0;
 }
 
 static void tcp_persist_cb(void *arg)
@@ -5900,7 +5921,8 @@ static void tcp_persist_cb(void *arg)
         tcp_persist_stop(t);
         return;
     }
-    (void)tcp_send_zero_wnd_probe(t);
+    if (tcp_send_zero_wnd_probe(t) == 0)
+        t->sock.tcp.persist_probe_sent = 1;
     t->sock.tcp.persist_retries++;
     if ((t->sock.tcp.state == TCP_FIN_WAIT_1 ||
              t->sock.tcp.state == TCP_CLOSING ||
@@ -6775,6 +6797,11 @@ static int tcp_mark_unsacked_for_retransmit(struct tsocket *t, uint32_t ack)
  * runs ahead of SND.NXT by queued data, so bound by the transmitted edge. */
 static int tcp_ack_acceptable(struct tsocket *t, uint32_t ack)
 {
+    /* The persist probe sends the byte at SND.UNA without marking its
+     * descriptor SENT, and the peer may accept it. */
+    if (t->sock.tcp.persist_probe_sent &&
+            ack == tcp_seq_inc(t->sock.tcp.snd_una, 1))
+        return 1;
     return tcp_seq_leq(ack, tcp_snd_nxt(t));
 }
 
@@ -6790,6 +6817,33 @@ static int tcp_window_update_ok(struct tsocket *t,
         return 0;
     return tcp_seq_leq(t->sock.tcp.snd_una, seg_ack) &&
             tcp_ack_acceptable(t, seg_ack);
+}
+
+/* Persist probes can deliver a whole segment byte by byte. Retire it when the
+ * ACK of a probe reaches its end: it was never SENT, so tcp_ack_len() would
+ * leave it at the head of the queue. */
+static void tcp_ack_probed_desc(struct tsocket *t, uint32_t ack)
+{
+    struct pkt_desc *desc = fifo_peek(&t->sock.tcp.txbuf);
+    uint32_t budget = fifo_desc_budget(&t->sock.tcp.txbuf);
+    uint32_t guard = 0;
+
+    while (desc && guard++ < budget) {
+        struct wolfIP_tcp_seg *seg =
+            (struct wolfIP_tcp_seg *)(t->txmem + desc->pos + sizeof(*desc));
+        uint32_t seg_len = tcp_tx_desc_payload_len(t, desc, seg);
+
+        if (seg_len > 0) {
+            if (!(desc->flags & PKT_FLAG_SENT) &&
+                    tcp_seq_inc(ee32(seg->seq), seg_len) == ack) {
+                desc->flags &= ~PKT_FLAG_RETRANS;
+                /* No usable time_sent: keep it out of the RTT samples. */
+                desc->flags |= PKT_FLAG_ACKED | PKT_FLAG_WAS_RETRANS;
+            }
+            return;
+        }
+        desc = fifo_next(&t->sock.tcp.txbuf, desc);
+    }
 }
 
 /* Receive an ack */
@@ -6855,6 +6909,9 @@ static void tcp_ack_len(struct tsocket *t, const struct wolfIP_tcp_seg *tcp,
 
     tcp_process_sack(t, tcp,
             (uint32_t)(ETH_HEADER_LEN + IP_HEADER_LEN + tcp_data_offset_bytes(tcp->hlen)));
+    if (t->sock.tcp.persist_probe_sent &&
+            ack == tcp_seq_inc(t->sock.tcp.snd_una, 1))
+        tcp_ack_probed_desc(t, ack);
     desc = fifo_peek(&t->sock.tcp.txbuf);
     while ((desc) && (desc->flags & PKT_FLAG_SENT)) {
         struct wolfIP_tcp_seg *seg = (struct wolfIP_tcp_seg *)(t->txmem + desc->pos + sizeof(*desc));
@@ -6904,6 +6961,7 @@ static void tcp_ack_len(struct tsocket *t, const struct wolfIP_tcp_seg *tcp,
         else
             t->sock.tcp.bytes_in_flight -= delta;
         t->sock.tcp.snd_una = ack;
+        t->sock.tcp.persist_probe_sent = 0;
         t->sock.tcp.dup_acks = 0;
         t->sock.tcp.early_rexmit_done = 0;
         t->sock.tcp.last_early_rexmit_ack = ack;
@@ -8296,7 +8354,7 @@ static void tcp_resync_inflight(struct wolfIP *s, struct tsocket *ts, uint64_t n
             uint32_t seg_len = tcp_tx_desc_ip_len(ts, scan, seg) -
                     (IP_HEADER_LEN + (seg->hlen >> 2));
             if (seg_len > 0) {
-                calc_in_flight += seg_len;
+                calc_in_flight += tcp_seg_unacked_len(ts, seg, seg_len);
                 has_sent_payload = 1;
             }
         }
@@ -8407,8 +8465,13 @@ static uint32_t tcp_first_unsent_seq(struct tsocket *ts)
          * and report the first truly-new byte. Otherwise a pure ACK sent while a
          * retransmit is still pending would carry the retransmit's old seq. */
         if (seg_len > 0 && !(scan->flags & PKT_FLAG_SENT) &&
-                !(scan->flags & PKT_FLAG_RETRANS))
-            return ee32(seg->seq);
+                !(scan->flags & PKT_FLAG_RETRANS)) {
+            uint32_t seq = ee32(seg->seq);
+            /* An acked persist probe leaves SND.UNA inside this segment. */
+            if (tcp_seq_lt(seq, ts->sock.tcp.snd_una))
+                seq = ts->sock.tcp.snd_una;
+            return seq;
+        }
         scan = fifo_next(&ts->sock.tcp.txbuf, scan);
         if (!scan || scan == head)
             break;
@@ -15919,12 +15982,14 @@ static void flush_tcp_tx(struct wolfIP *s, uint64_t now)
                 uint32_t seg_ip_len;
                 uint32_t seg_hdr_len;
                 uint32_t seg_payload_len;
+                uint32_t seg_unacked_len;
                 if (ts->sock.tcp.peer_rwnd < snd_wnd)
                     snd_wnd = ts->sock.tcp.peer_rwnd;
                 is_retrans = (desc->flags & PKT_FLAG_RETRANS) ? 1 : 0;
                 seg_ip_len = tcp_tx_desc_ip_len(ts, desc, tcp);
                 seg_hdr_len = IP_HEADER_LEN + (uint32_t)(tcp->hlen >> 2);
                 seg_payload_len = (seg_ip_len > seg_hdr_len) ? (seg_ip_len - seg_hdr_len) : 0;
+                seg_unacked_len = tcp_seg_unacked_len(ts, tcp, seg_payload_len);
                 /* After jumping past a window-blocked data segment to send the
                  * pure ACKs behind it, stop at the next non-pure-ACK segment
                  * (data, FIN, RST): a zero-length segment such as a FIN would
@@ -15949,7 +16014,7 @@ static void flush_tcp_tx(struct wolfIP *s, uint64_t now)
                     }
                 }
                 if (is_retrans || seg_payload_len == 0 ||
-                        (in_flight < snd_wnd && seg_payload_len <= (snd_wnd - in_flight))) {
+                        (in_flight < snd_wnd && seg_unacked_len <= (snd_wnd - in_flight))) {
                     struct wolfIP_timer new_tmr = {};
                     uint16_t win;
                     size = seg_ip_len;
@@ -16075,7 +16140,6 @@ tcp_seg_sent:
                             desc = next_desc;
                         }
                     } else {
-                        uint32_t payload_len = size - (IP_HEADER_LEN + (tcp->hlen >> 2));
                         ts->sock.tcp.last_data_tx = (uint32_t)now;
                         /* RFC 6298 5.1: a running data RTO keeps its deadline
                          * for new data; only a retransmission restarts it.
@@ -16096,8 +16160,8 @@ tcp_seg_sent:
                             ts->sock.tcp.tmr_rto = timers_binheap_insert(&s->timers, new_tmr);
                         }
                         if (!is_retrans) {
-                            in_flight += payload_len;
-                            ts->sock.tcp.bytes_in_flight += payload_len;
+                            in_flight += seg_unacked_len;
+                            ts->sock.tcp.bytes_in_flight += seg_unacked_len;
                         }
                         next_desc = fifo_next(&ts->sock.tcp.txbuf, desc);
                         if (next_desc == desc)
@@ -16112,7 +16176,7 @@ tcp_seg_sent:
                     struct pkt_desc *rexmit_desc = NULL;
                     struct pkt_desc *ack_desc = NULL;
                     if (seg_payload_len > 0 && in_flight == 0 &&
-                            seg_payload_len > ts->sock.tcp.peer_rwnd)
+                            seg_unacked_len > ts->sock.tcp.peer_rwnd)
                         tcp_persist_start(ts, now);
                     if (!is_retrans) {
                         rexmit_desc = tcp_find_pending_retrans(ts, desc);
