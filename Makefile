@@ -191,7 +191,7 @@ ESP_OBJ=build/esp/wolfip.o \
 HAVE_WOLFSSL:=$(shell printf "#include <wolfssl/options.h>\nint main(void){return 0;}\n" | $(CC) $(CFLAGS) $(if $(WOLFSSL_PREFIX),-I$(WOLFSSL_PREFIX)/include) -x c - -c -o /dev/null 2>/dev/null && echo 1)
 
 # Require wolfSSL unless the requested goals are wolfSSL-independent (unit/cppcheck/clean).
-REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc build/test-ota-fdt,$(MAKECMDGOALS))
+REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc build/test-ota-fdt build/test-intel-e610,$(MAKECMDGOALS))
 ifeq ($(strip $(MAKECMDGOALS)),)
   ifeq ($(HAVE_WOLFSSL),)
     $(warning wolfSSL headers not found. Skipping wolfSSL-dependent targets)
@@ -560,6 +560,16 @@ build/test-cyw43-sdpcm: build/port/rp2350_cyw43439/cyw43_sdpcm.o \
                         build/port/rp2350_cyw43439/test_cyw43_sdpcm.o
 	@echo "[LD] $@"
 	@$(CC) $(CFLAGS) -o $@ $(^)
+
+# Intel E610 driver unit test against a register model - host-compiled, no
+# stack (the three wolfIP calls it makes are stubbed in the test).
+build/test-intel-e610: src/port/intel_e610/intel_e610.c \
+                       src/port/intel_e610/test_intel_e610.c \
+                       src/port/intel_e610/intel_e610.h \
+                       src/port/intel_e610/config.h
+	@mkdir -p build
+	@echo "[LD] $@"
+	@$(CC) $(CFLAGS) -Isrc/port/intel_e610 -DINTEL_E610_MMIO_HOOKS -o $@ $(filter %.c,$^)
 
 # HTTP GET client unit test - pure logic, host-compiled, no wolfSSL and no
 # stack (httpc.c includes only stdint/string).
