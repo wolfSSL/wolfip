@@ -848,6 +848,190 @@ START_TEST(test_poll_tx_tcp_zero_window_probe_fires_under_fast_poll)
 }
 END_TEST
 
+/* Leave ts with one 16-byte segment queued behind a 4-byte peer window and
+ * one persist probe sent at the returned SND.UNA. */
+static uint32_t setup_persist_probe_sent(struct wolfIP *s, struct tsocket **ts)
+{
+    ip4 local_ip  = 0x0A000001U;
+    ip4 remote_ip = 0x0A000002U;
+    uint8_t peer_mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x04};
+    uint64_t now;
+
+    wolfIP_init(s);
+    mock_link_init(s);
+    wolfIP_ipconfig_set(s, local_ip, 0xFFFFFF00U, 0);
+    wolfIP_filter_set_callback(NULL, NULL);
+
+    s->arp.neighbors[0].ip = remote_ip;
+    s->arp.neighbors[0].if_idx = TEST_PRIMARY_IF;
+    memcpy(s->arp.neighbors[0].mac, peer_mac, 6);
+
+    *ts = &s->tcpsockets[0];
+    setup_tcp_socket(s, *ts, local_ip, remote_ip, TEST_PRIMARY_IF);
+    queue_init(&(*ts)->sock.tcp.rxbuf, (*ts)->rxmem, RXBUF_SIZE, 0);
+    (*ts)->sock.tcp.peer_rwnd = 4;
+
+    ck_assert_int_eq(enqueue_tcp_tx(*ts, 16, TCP_FLAG_ACK | TCP_FLAG_PSH), 0);
+    (*ts)->sock.tcp.seq += 16;
+
+    for (now = 200; now <= 1200; now += 100)
+        (void)wolfIP_poll(s, now);
+    ck_assert_int_eq((*ts)->sock.tcp.persist_backoff, 1);
+    return (*ts)->sock.tcp.snd_una;
+}
+
+/* The peer may accept the probe byte. Its ACK is then one past the queued,
+ * unsent segment's start and must still advance SND.UNA and update the
+ * window, or the connection never sends again. */
+START_TEST(test_poll_tx_tcp_persist_probe_acked_resumes_send)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint32_t una = setup_persist_probe_sent(&s, &ts);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 1,
+            TCP_FLAG_ACK);
+    ck_assert_uint_eq(ts->sock.tcp.snd_una, una + 1);
+    ck_assert_uint_eq(ts->sock.tcp.peer_rwnd, 65535U);
+
+    mock_link_capture_reset();
+    (void)wolfIP_poll(&s, 1300);
+    ck_assert_uint_eq(last_frame_sent_count, 1U);
+    ck_assert_uint_eq(last_frame_sent_size, ETH_HEADER_LEN + IP_HEADER_LEN +
+            TCP_HEADER_LEN + 16U);
+    ck_assert_uint_eq(ts->sock.tcp.bytes_in_flight, 15U);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 16,
+            TCP_FLAG_ACK);
+    ck_assert_uint_eq(ts->sock.tcp.snd_una, una + 16);
+    ck_assert_uint_eq(ts->sock.tcp.bytes_in_flight, 0U);
+    ck_assert_ptr_null(fifo_peek(&ts->sock.tcp.txbuf));
+}
+END_TEST
+
+/* A probe permits an ACK of its one byte only, and only once. */
+START_TEST(test_tcp_persist_probe_ack_allows_one_byte)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint32_t una = setup_persist_probe_sent(&s, &ts);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 2,
+            TCP_FLAG_ACK);
+    ck_assert_uint_eq(ts->sock.tcp.snd_una, una);
+    ck_assert_uint_eq(ts->sock.tcp.peer_rwnd, 4U);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 1,
+            TCP_FLAG_ACK);
+    ck_assert_uint_eq(ts->sock.tcp.snd_una, una + 1);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 2,
+            TCP_FLAG_ACK);
+    ck_assert_uint_eq(ts->sock.tcp.snd_una, una + 1);
+}
+END_TEST
+
+/* The peer's FIN carries the ACK of the probe byte. */
+START_TEST(test_tcp_persist_probe_ack_with_fin_enters_close_wait)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint32_t una = setup_persist_probe_sent(&s, &ts);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 1,
+            TCP_FLAG_ACK | TCP_FLAG_FIN);
+    ck_assert_int_eq(ts->sock.tcp.state, TCP_CLOSE_WAIT);
+}
+END_TEST
+
+/* SND.NXT for an RST ignores the probe until it is acked: a zero-window peer
+ * did not take the byte. A pure ACK must not go out below SND.UNA. */
+START_TEST(test_tcp_persist_probe_seq_for_rst_and_pure_ack)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint32_t una = setup_persist_probe_sent(&s, &ts);
+
+    ck_assert_uint_eq(tcp_snd_nxt(ts), una);
+    ck_assert_uint_eq(tcp_first_unsent_seq(ts), una);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 1,
+            TCP_FLAG_ACK);
+    ck_assert_uint_eq(tcp_snd_nxt(ts), una + 1);
+    ck_assert_uint_eq(tcp_first_unsent_seq(ts), una + 1);
+}
+END_TEST
+
+/* A segment delivered entirely by probes leaves the queue, so the data behind
+ * it can be sent. */
+START_TEST(test_tcp_persist_probes_deliver_whole_segment)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    struct wolfIP_tcp_seg *seg = NULL;
+    uint32_t una = setup_persist_probe_sent(&s, &ts);
+    uint64_t now = 1200;
+    uint32_t i;
+    int polls;
+
+    ck_assert_int_eq(enqueue_tcp_tx(ts, 4, TCP_FLAG_ACK | TCP_FLAG_PSH), 0);
+    ts->sock.tcp.seq += 4;
+
+    for (i = 1; i <= 16; i++) {
+        mock_link_capture_reset();
+        inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+                ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + i,
+                TCP_FLAG_ACK);
+        ck_assert_uint_eq(ts->sock.tcp.snd_una, una + i);
+        /* The injected ACK carries a full window: keep it closed until the
+         * last byte, then open it for the second segment only. */
+        ts->sock.tcp.peer_rwnd = (i < 16) ? 0 : 4;
+        for (polls = 0; polls < 200 && last_frame_sent_count == 0; polls++) {
+            now += 1000;
+            (void)wolfIP_poll(&s, now);
+        }
+        ck_assert_uint_eq(last_frame_sent_count, 1U);
+        seg = (struct wolfIP_tcp_seg *)last_frame_sent;
+        /* Only the segment's last byte carries its PSH */
+        if (i < 16)
+            ck_assert_uint_eq(seg->flags & TCP_FLAG_PSH,
+                    (i == 15) ? TCP_FLAG_PSH : 0U);
+    }
+
+    ck_assert_uint_eq(ee32(seg->seq), una + 16);
+    ck_assert_uint_eq(last_frame_sent_size, ETH_HEADER_LEN + IP_HEADER_LEN +
+            TCP_HEADER_LEN + 4U);
+}
+END_TEST
+
+/* A probe the link did not take permits no ACK. */
+START_TEST(test_tcp_persist_probe_send_failure_allows_no_ack)
+{
+    struct wolfIP s;
+    struct tsocket *ts;
+    uint32_t una = setup_persist_probe_sent(&s, &ts);
+
+    ts->sock.tcp.persist_probe_sent = 0;
+    mock_link_capture_reset();
+    mock_send_eagain_armed = 1;
+    tcp_persist_cb(ts);
+    ck_assert_int_eq(mock_send_eagain_armed, 0);
+    ck_assert_uint_eq(last_frame_sent_count, 0U);
+
+    inject_tcp_segment(&s, TEST_PRIMARY_IF, ts->remote_ip, ts->local_ip,
+            ts->dst_port, ts->src_port, ts->sock.tcp.ack, una + 1,
+            TCP_FLAG_ACK);
+    ck_assert_uint_eq(ts->sock.tcp.snd_una, una);
+}
+END_TEST
+
 START_TEST(test_poll_tx_tcp_retransmit_replay)
 {
     struct wolfIP s;
