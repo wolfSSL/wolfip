@@ -48,7 +48,7 @@ This directory contains a bare-metal port of wolfIP for the STM32H563 microcontr
 
 ### STM32H573I-DK
 
-The same port runs on the STM32H573I-DK. Build with `BOARD=stm32h573i_dk` to select its pinout: the ST-LINK VCP console on USART1 (PA9) and ETH_TXD1 on PG12. All other RMII pins and the LED (PF4) are the same as on the NUCLEO-H563ZI. `TZEN=0` only.
+The same port runs on the STM32H573I-DK. Build with `BOARD=stm32h573i_dk` to select its pinout: the ST-LINK VCP console on USART1 (PA9) and ETH_TXD1 on PG12. All other RMII pins and the LED (PF4) are the same as on the NUCLEO-H563ZI. `TZEN=0` only. `ENABLE_HWCRYPTO=1` moves TLS crypto to the STM32H573 peripherals (see [Hardware Crypto](#hardware-crypto-stm32h573)).
 
 ```bash
 CC=arm-none-eabi-gcc OBJCOPY=arm-none-eabi-objcopy \
@@ -487,6 +487,25 @@ The TLS configuration is in `user_settings.h`:
 | Cert Verify | RSA (most servers use RSA certs) |
 | Ciphers | AES-GCM, ChaCha20-Poly1305 |
 | SNI | Server Name Indication enabled |
+
+### Hardware Crypto (STM32H573)
+
+On the STM32H573I-DK, `ENABLE_HWCRYPTO=1` runs AES, SHA-2 and the RNG seed on the AES, HASH and RNG peripherals through wolfCrypt's register-level STM32 port (`wolfcrypt/src/port/st/stm32.c`). The hardware RNG seeds a Hash-DRBG. ECC stays on the SP Cortex-M assembly: it completes the handshake faster than the PKA. The build needs the CMSIS device headers from STM32CubeH5; set `STM32CUBE_FW_H5` if the tree is not under `~/STM32Cube/Repository`. The STM32H563 has no AES peripheral, so the option requires `BOARD=stm32h573i_dk`.
+
+```bash
+CC=arm-none-eabi-gcc OBJCOPY=arm-none-eabi-objcopy \
+make BOARD=stm32h573i_dk ENABLE_TLS=1 ENABLE_HWCRYPTO=1
+```
+
+TLS 1.3 handshake time on the STM32H573I-DK at the 32 MHz reset clock (the `TZEN=0` build does not enable the PLL), `TLS_AES_256_GCM_SHA384` with ECDHE P-256 and an ECDSA P-256 server certificate. Measured from a Linux host on the same switch as the time from ClientHello to a completed handshake (Python `ssl`, OpenSSL 3.0.13), 20 connections per build, wolfSSL 1e75e93428:
+
+| Build | Median | Range |
+|-------|--------|-------|
+| Software (default) | 262.6 ms | 261.9 - 270.7 ms |
+| `ENABLE_HWCRYPTO=1` (AES, HASH, RNG) | 199.2 ms | 198.9 - 199.7 ms |
+| `ENABLE_HWCRYPTO=1` plus `WOLFSSL_STM32_PKA` | 222.6 ms | 222.2 - 223.0 ms |
+
+Most of the gain comes from the HASH peripheral: with AES and the RNG in hardware but SHA-2 in software, the handshake takes 267.9 ms.
 
 ### TLS Files
 

@@ -5,3 +5,4 @@
 dot1x_certs.h
 dot1x/host/
 .board-*
+.hwcrypto-*
