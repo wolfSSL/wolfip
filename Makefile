@@ -191,7 +191,7 @@ ESP_OBJ=build/esp/wolfip.o \
 HAVE_WOLFSSL:=$(shell printf "#include <wolfssl/options.h>\nint main(void){return 0;}\n" | $(CC) $(CFLAGS) $(if $(WOLFSSL_PREFIX),-I$(WOLFSSL_PREFIX)/include) -x c - -c -o /dev/null 2>/dev/null && echo 1)
 
 # Require wolfSSL unless the requested goals are wolfSSL-independent (unit/cppcheck/clean).
-REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc build/test-ota-fdt,$(MAKECMDGOALS))
+REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc build/test-ota-fdt unit-icmp-echo build/test/unit-icmp-echo-%,$(MAKECMDGOALS))
 ifeq ($(strip $(MAKECMDGOALS)),)
   ifeq ($(HAVE_WOLFSSL),)
     $(warning wolfSSL headers not found. Skipping wolfSSL-dependent targets)
@@ -1277,6 +1277,19 @@ endif
 unit-esp: build/test/unit-esp
 
 unit-noeth: build/test/unit-noeth.o
+
+.PHONY: unit-icmp-echo
+ICMP_ECHO_BINS:=$(addprefix build/test/unit-icmp-echo-,on off on6 off6)
+unit-icmp-echo: $(ICMP_ECHO_BINS)
+	@for t in $(ICMP_ECHO_BINS); do $$t || exit 1; done
+
+build/test/unit-icmp-echo-%: src/test/unit/unit_icmp_echo.c src/wolfip.c src/wolfip6.c
+	@mkdir -p build/test/
+	@echo "[CC] $@"
+	@$(CC) $(CFLAGS) \
+		-DWOLFIP_ENABLE_ICMP_ECHO=$(if $(filter on%,$*),1,0) \
+		$(if $(filter %6,$*),$(UNIT_IPV6_CFLAGS)) \
+		src/test/unit/unit_icmp_echo.c -o $@
 
 build/test/unit-noeth.o: src/test/unit/unit_noeth.c
 	@mkdir -p build/test/
