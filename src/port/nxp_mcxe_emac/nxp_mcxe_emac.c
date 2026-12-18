@@ -72,6 +72,8 @@ struct emac_pin {
 #define CLOCK_TIMEOUT_US        1000U
 
 static int g_phy_addr = -1;
+/* Set by a successful init, cleared by stop: the MAC should be running */
+static int g_started;
 
 /* MC_CGM mux 0 source, the only two it can select: FIRC (48 MHz, or
  * divided by FIRC_DIV_SEL) or PLL_PHI0 */
@@ -363,6 +365,7 @@ static uint32_t scsr_mode(uint16_t scsr)
 
 void nxp_mcxe_emac_stop(void)
 {
+    g_started = 0;
     if (dwc_eqos_running())
         dwc_eqos_stop();
 }
@@ -413,7 +416,10 @@ int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
             dwc_eqos_reset(mode) != 0) {
         return -4;
     }
-    return dwc_eqos_start(ll, mac, mode);
+    if (dwc_eqos_start(ll, mac, mode) != 0)
+        return -1;
+    g_started = 1;
+    return 0;
 }
 
 int nxp_mcxe_emac_phy_addr(void)
@@ -453,8 +459,11 @@ uint32_t nxp_mcxe_emac_link_up(void)
     /* RMII 10 Mbit/s carries no frames on this MAC: such a link is down */
     if ((scsr & PHY_SCSR_ANDONE) != 0U && (scsr & PHY_SCSR_100M) == 0U)
         return 0;
-    /* Match the MAC to a link that came back with another duplex. A
-     * failed restart leaves the interface stopped and the link down. */
+    /* A failed restart (duplex change or bus error) leaves the interface
+     * stopped: the link is down until init succeeds again */
+    if (g_started && !dwc_eqos_running())
+        return 0;
+    /* Match the MAC to a link that came back with another duplex */
     mode = scsr_mode(scsr);
     if (dwc_eqos_running() && (scsr & PHY_SCSR_ANDONE) != 0U &&
             mode != dwc_eqos_mode() && dwc_eqos_set_mode(mode) != 0) {

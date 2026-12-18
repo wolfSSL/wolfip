@@ -113,8 +113,9 @@ uint16_t nxp_mcxe_emac_phy_read(uint8_t reg);
  * which this MAC does not carry over RMII, reads as down. A drop that
  * recovered between two calls is not reported. When the link is up with
  * another duplex than the MAC uses (e.g. after a replug), it restarts the
- * MAC to match, dropping the frames in the rings; 0 when that restart
- * fails, which leaves the interface stopped. Call it
+ * MAC to match, dropping the frames in the rings; 0 when that restart,
+ * or one after a bus error, failed and left the interface stopped, until
+ * nxp_mcxe_emac_init() succeeds again. Call it
  * periodically (e.g. once a second) to follow link changes: poll() and
  * send() do not read the PHY. */
 uint32_t nxp_mcxe_emac_link_up(void);
