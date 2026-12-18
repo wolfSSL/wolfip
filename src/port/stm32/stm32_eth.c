@@ -160,6 +160,17 @@ void stm32_eth_port_start(void)
 #endif
 }
 
+/* N6: stop DMA channel 1 and its interrupts with channel 0. It sends
+ * nothing and its received frames are not read, so nothing is drained. */
+void stm32_eth_port_stop(void)
+{
+#if defined(STM32N6)
+    ETH_DMAC1IER = 0U;
+    ETH_DMAC1TXCR &= ~EQOS_DMA_TX_CTRL_ST;
+    ETH_DMAC1RXCR &= ~EQOS_DMA_RX_CTRL_SR;
+#endif
+}
+
 #if STM32_ETH_NEEDS_MDIO_DELAY
 static void eth_delay(uint32_t count)
 {

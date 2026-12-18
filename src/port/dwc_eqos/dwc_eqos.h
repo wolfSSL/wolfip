@@ -79,6 +79,10 @@
 #ifndef DWC_EQOS_CH_CTRL
 #define DWC_EQOS_CH_CTRL        0U
 #endif
+/* 32-bit words per DSL unit: the DMA bus width (2 for 64 bits) */
+#ifndef DWC_EQOS_DSL_WORDS
+#define DWC_EQOS_DSL_WORDS      2U
+#endif
 /* Non-zero: write the speed and duplex into MAC_Configuration while the
  * software reset runs (MCX E RMII samples them there) */
 #ifndef DWC_EQOS_RESET_SETS_MODE
@@ -139,6 +143,11 @@
 #endif
 #ifndef DWC_EQOS_PORT_START
 #define DWC_EQOS_PORT_START()   do { } while (0)
+#endif
+/* Stops what DWC_EQOS_PORT_START() started (other DMA channels), before
+ * the MAC transmitter turns off */
+#ifndef DWC_EQOS_PORT_STOP
+#define DWC_EQOS_PORT_STOP()    do { } while (0)
 #endif
 /* 1: count frames, and the cycles DWC_EQOS_CYCLES() spent in the driver */
 #ifndef DWC_EQOS_STATS

@@ -64,9 +64,9 @@ typedef char eqos_max_frame_check[
  * retried forever */
 typedef char eqos_link_mtu_check[
     (LINK_MTU <= DWC_EQOS_MAX_FRAME_LEN) ? 1 : -1];
-/* The DMA skips descriptor words (DSL) only when the struct has them */
-#if ((DWC_EQOS_DESC_SKIP_WORDS) == 0) != \
-    ((((DWC_EQOS_CH_CTRL) >> 18) & 0x7U) == 0U)
+/* The DMA skips as many descriptor words (DSL) as the struct has */
+#if (DWC_EQOS_DESC_SKIP_WORDS) != \
+    ((((DWC_EQOS_CH_CTRL) >> 18) & 0x7U) * (DWC_EQOS_DSL_WORDS))
 #error "DWC_EQOS_CH_CTRL DSL must match DWC_EQOS_DESC_SKIP_WORDS"
 #endif
 
@@ -267,6 +267,7 @@ void dwc_eqos_stop(void)
                                  EQOS_MTL_TXQ_DEBUG_TRCSTS, 0U,
                                  DWC_EQOS_STOP_TIMEOUT_US);
     }
+    DWC_EQOS_PORT_STOP();
     EQOS_MAC_CONFIG &= ~(EQOS_MAC_CONFIG_RE | EQOS_MAC_CONFIG_TE);
     EQOS_DMA_CH0_RX_CTRL &= ~EQOS_DMA_RX_CTRL_SR;
     g_running = 0;

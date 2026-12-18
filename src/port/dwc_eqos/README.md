@@ -32,7 +32,7 @@ The port must define `DWC_EQOS_BASE` and `DWC_EQOS_MDIO_CR` (the MDIO_Address cl
 | `DWC_EQOS_SECTION` | `.bss` | `.eth_buffers` | `.bss` (DTCM) |
 | `DWC_EQOS_DMA_ADDR(p)` | `p` | `p` | DTCM backdoor alias |
 | `DWC_EQOS_DMA_MEM_OK(p, len)` | `1` | `1` | in the DTCM when the D-cache is on |
-| `DWC_EQOS_DESC_SKIP_WORDS`, `_CH_CTRL` (DSL must match) | `0`, `0` | N6: `2`, `0x40218` | `0`, `0` |
+| `DWC_EQOS_DESC_SKIP_WORDS`, `_CH_CTRL`, `_DSL_WORDS` (skip words = DSL x DSL words) | `0`, `0`, `2` | N6: `2`, `0x40218` (DSL 1) | `0`, `0` |
 | `DWC_EQOS_SYSBUS` | FB, AAL | `0x03031003` | `NXP_MCXE_EMAC_SYSBUS` |
 | `DWC_EQOS_PBL`, `_TX_OSF` | `8`, `1` | `32`; N6 OSF `0` | `NXP_MCXE_EMAC_PBL`, `_TX_OSF` |
 | `DWC_EQOS_MAC_CONFIG` | ACS, CST | ACS, CST, IPC; N6 PS | PS, ACS, CST |
@@ -42,7 +42,7 @@ The port must define `DWC_EQOS_BASE` and `DWC_EQOS_MDIO_CR` (the MDIO_Address cl
 | `DWC_EQOS_IRQ`, `_IRQ_HANDLER` | `0`, `dwc_eqos_irq_handler` | `0` | `NXP_MCXE_EMAC_IRQ`, `nxp_mcxe_emac_irq_handler` |
 | `DWC_EQOS_IRQ_ENABLE()`, `_DISABLE()` | none | none | NVIC IRQ 105 |
 | `DWC_EQOS_DMA_INT_POLLED` | `0` | NI, AI, RBU, RI, TI | `0` |
-| `DWC_EQOS_PORT_CONFIG()`, `_START()` | none | HAL defaults; N6 DMA channel 1 | FPE counter masks |
+| `DWC_EQOS_PORT_CONFIG()`, `_START()`, `_STOP()` | none | HAL defaults; N6 DMA channel 1 | FPE counter masks |
 | `DWC_EQOS_STATS`, `_CYCLES()`, `_CORE_HZ()` | `0` | `1` (frame counts) | `NXP_MCXE_EMAC_STATS`, DWT |
 | `DWC_EQOS_RESET_TIMEOUT_US` | `10000` | `100000` | `10000` |
 | `DWC_EQOS_RESET_SETS_MODE` | `0` | `0` | `1` |

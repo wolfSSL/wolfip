@@ -84,7 +84,9 @@
 
 void stm32_eth_port_config(void);
 void stm32_eth_port_start(void);
+void stm32_eth_port_stop(void);
 #define DWC_EQOS_PORT_CONFIG()  stm32_eth_port_config()
 #define DWC_EQOS_PORT_START()   stm32_eth_port_start()
+#define DWC_EQOS_PORT_STOP()    stm32_eth_port_stop()
 
 #endif /* WOLFIP_STM32_DWC_EQOS_PORT_H */
