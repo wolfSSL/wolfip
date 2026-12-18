@@ -53,7 +53,7 @@ CMSIS_CORE ?= $(STM32CUBE_FW_U5)/Drivers/CMSIS/Core/Include
 CFLAGS := -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard
 CFLAGS += -Os -ffreestanding -fdata-sections -ffunction-sections
 CFLAGS += -g -ggdb -Wall -Wextra -Werror
-CFLAGS += -I. -I$(ROOT) -I$(ROOT)/src -I$(ROOT)/src/port -I$(ROOT)/src/port/stm32
+CFLAGS += -I. -I$(ROOT) -I$(ROOT)/src -I$(ROOT)/src/port -I$(ROOT)/src/port/stm32 -I$(ROOT)/src/port/dwc_eqos
 CFLAGS += -I$(CUBEC5_INC) -I$(CMSIS_CORE)
 CFLAGS += -DSTM32C5 -DSTM32C5A3xx
 
@@ -75,7 +75,7 @@ LDFLAGS := -T $(LDSCRIPT) --specs=nano.specs --specs=nosys.specs -Wl,-gc-section
 
 # Base source files. The vector table lives in startup.c (vendor startup
 # with full M33 IVT), so there is no separate ivt.c.
-SRCS := startup.c syscalls.c main.c $(ROOT)/src/port/stm32/stm32_eth.c $(ROOT)/src/wolfip.c
+SRCS := startup.c syscalls.c main.c $(ROOT)/src/port/stm32/stm32_eth.c $(ROOT)/src/port/dwc_eqos/dwc_eqos.c $(ROOT)/src/wolfip.c
 
 # -----------------------------------------------------------------------------
 # TLS Support (wolfSSL)
@@ -231,7 +231,7 @@ clean:
 	rm -f *.o app.elf app.bin
 	rm -f $(ROOT)/src/*.o
 	rm -f $(ROOT)/src/port/*.o
-	rm -f $(ROOT)/src/port/stm32/*.o
+	rm -f $(ROOT)/src/port/stm32/*.o $(ROOT)/src/port/dwc_eqos/*.o
 	rm -f $(ROOT)/src/http/*.o
 ifeq ($(ENABLE_TLS),1)
 	rm -f $(WOLFSSL_ROOT)/wolfcrypt/src/*.o

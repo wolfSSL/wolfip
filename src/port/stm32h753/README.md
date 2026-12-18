@@ -183,8 +183,9 @@ stm32h753/
 ├── stm32_hash_register.h  # STM32 HASH peripheral register definitions
 ├── ../tls_client.c        # TLS 1.3 client state machine (shared, ENABLE_TLS_CLIENT)
 ├── ../tls_client.h        # TLS client header (shared)
-├── ../stm32/stm32_eth.c   # Ethernet MAC/PHY driver (shared)
+├── ../stm32/stm32_eth.c   # Ethernet PHY and chip setup (shared)
 ├── ../stm32/stm32_eth.h   # Ethernet driver header (shared)
+├── ../dwc_eqos/dwc_eqos.c # DWC EQoS MAC/DMA driver core (shared)
 └── ../certs.h             # Embedded TLS test certificates (shared)
 ```
 

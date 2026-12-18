@@ -1,0 +1,57 @@
+name: STM32 ETH driver build
+
+on:
+  push:
+    branches: [ 'master', 'main', 'release/**' ]
+  pull_request:
+    branches: [ '*' ]
+
+jobs:
+  stm32_eth_build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: H5
+            port: stm32h563
+            cpu: cortex-m33
+            chip: STM32H5
+          - name: C5
+            port: stm32c5a3
+            cpu: cortex-m33
+            chip: STM32C5
+          - name: H7
+            port: stm32h753
+            cpu: cortex-m7
+            chip: STM32H7
+          - name: N6
+            port: stm32n6
+            cpu: cortex-m55
+            chip: STM32N6
+    name: STM32 ${{ matrix.name }} ETH and DWC EQoS core
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Compile the STM32 ETH driver and the DWC EQoS core
+        run: |
+          set -euo pipefail
+          # Compile only: the full H7 and C5 apps need the vendor headers.
+          # The port directory comes first, so config.h is the port's.
+          CFLAGS="-mcpu=${{ matrix.cpu }} -mthumb -Os -std=gnu99 \
+            -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+            -D${{ matrix.chip }} -Isrc/port/${{ matrix.port }} \
+            -Isrc/port/stm32 -Isrc/port/dwc_eqos -Isrc -I."
+          arm-none-eabi-gcc $CFLAGS -c src/port/stm32/stm32_eth.c \
+            -o stm32_eth.o
+          arm-none-eabi-gcc $CFLAGS -c src/port/dwc_eqos/dwc_eqos.c \
+            -o dwc_eqos.o
+          arm-none-eabi-size stm32_eth.o dwc_eqos.o

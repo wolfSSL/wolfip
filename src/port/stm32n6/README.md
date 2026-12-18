@@ -245,8 +245,9 @@ stm32n6/
   ivt.c             Interrupt vector table
   syscalls.c        Newlib syscall stubs
   main.c            Application: clocks, GPIO, UART, SAU, RISAF, RIMC, ETH
-  ../stm32/stm32_eth.c   Shared Ethernet MAC/PHY driver (H5, H7, N6)
+  ../stm32/stm32_eth.c   Shared Ethernet PHY and chip setup (H5, H7, N6)
   ../stm32/stm32_eth.h   Shared Ethernet driver header
+  ../dwc_eqos/dwc_eqos.c Shared DWC EQoS MAC/DMA driver core
 ```
 
 ## License

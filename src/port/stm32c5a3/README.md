@@ -17,7 +17,7 @@ All configurations validated on hardware (NUCLEO-C5A3ZG):
 ## Hardware
 
 - MCU: Cortex-M33F @ 144 MHz (HSE 48 MHz -> PSI -> PSIS), 1 MB flash, 256 KB SRAM. No TrustZone (single image).
-- Ethernet: on-chip Synopsys DWC GMAC (RMII), shared driver `../stm32/stm32_eth.c`.
+- Ethernet: on-chip Synopsys DWC GMAC (RMII), shared driver `../stm32/stm32_eth.c` on the DWC EQoS core `../dwc_eqos/dwc_eqos.c`.
 - Crypto: SAES, PKA (V2, sign-only), HASH, RNG.
 
 RMII pin map (all AF10 unless noted):
