@@ -120,7 +120,7 @@ WOLFBOOT_SIGN_KEY ?= $(WOLFBOOT_ROOT)/wolfboot_signing_private_key.der
 # unnecessary and pulls in the secure-mode support runtime.
 CFLAGS := -mcpu=cortex-m33 -mthumb -Os -ffreestanding -fdata-sections -ffunction-sections
 CFLAGS += -g -ggdb -Wall -Wextra -Werror
-CFLAGS += -I. -I$(ROOT) -I$(ROOT)/src -I$(ROOT)/src/port -I$(ROOT)/src/port/stm32
+CFLAGS += -I. -I$(ROOT) -I$(ROOT)/src -I$(ROOT)/src/port -I$(ROOT)/src/port/stm32 -I$(ROOT)/src/port/dwc_eqos
 CFLAGS += -DSTM32H5
 EXTRA_CFLAGS ?=
 EXTRA_CFLAGS_WOLFSSL ?=
@@ -195,7 +195,7 @@ endif
 
 # Base source files
 SRCS := startup.c ivt.c syscalls.c
-SRCS += main.c $(ROOT)/src/port/stm32/stm32_eth.c $(ROOT)/src/wolfip.c
+SRCS += main.c $(ROOT)/src/port/stm32/stm32_eth.c $(ROOT)/src/port/dwc_eqos/dwc_eqos.c $(ROOT)/src/wolfip.c
 endif
 
 LDFLAGS := -nostdlib -T $(LDSCRIPT) -Wl,-gc-sections
@@ -647,7 +647,7 @@ clean:
 	rm -f app_v1_signed.bin factory.bin wolfboot_padded.bin
 	rm -f $(ROOT)/src/*.o
 	rm -f $(ROOT)/src/port/*.o
-	rm -f $(ROOT)/src/port/stm32/*.o
+	rm -f $(ROOT)/src/port/stm32/*.o $(ROOT)/src/port/dwc_eqos/*.o
 	rm -f $(ROOT)/src/port/freeRTOS/*.o
 	rm -f $(ROOT)/src/supplicant/*.o
 ifeq ($(ENABLE_WOLFHAL),1)

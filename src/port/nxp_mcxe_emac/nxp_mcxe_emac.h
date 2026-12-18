@@ -1,9 +1,9 @@
 /* nxp_mcxe_emac.h
  *
- * wolfIP ethernet driver for the EMAC (Synopsys Ethernet QoS) of NXP MCX E
- * parts and the LAN8741 PHY. Defaults target the MCX E31B on the
- * FRDM-MCXE31B board (RMII, 50 MHz reference clock on PTD11, PHY at MDIO 0,
- * reset on PTC3).
+ * wolfIP ethernet port for the EMAC (Synopsys Ethernet QoS) of NXP MCX E
+ * parts and the LAN8741 PHY, on the shared DWC EQoS driver core
+ * (../dwc_eqos). Defaults target the MCX E31B on the FRDM-MCXE31B board
+ * (RMII, 50 MHz reference clock on PTD11, PHY at MDIO 0, reset on PTC3).
  *
  * Copyright (C) 2026 wolfSSL Inc.
  *
@@ -61,8 +61,8 @@
 #define NXP_MCXE_EMAC_PBL       8U
 #endif
 
-/* DMA_SysBus_Mode value: EMAC_DMA_SYSBUS_FB, _AAL and _MB of
- * nxp_mcxe_emac_regs.h, or 0 for the reset value (undefined length
+/* DMA_SysBus_Mode value: EQOS_DMA_SYSBUS_FB, _AAL and _MB of
+ * ../dwc_eqos/dwc_eqos_regs.h, or 0 for the reset value (undefined length
  * bursts). The default, fixed address-aligned bursts (FB | AAL), measured
  * 2-4% faster than the reset value on transmit and bidirectional traffic. */
 #ifndef NXP_MCXE_EMAC_SYSBUS
@@ -76,7 +76,7 @@
 #endif
 
 /* 1: count frames and the core cycles (DWT) spent in the driver, for
- * throughput profiling. Read with nxp_mcxe_emac_stats_get(). */
+ * throughput profiling. Read with dwc_eqos_stats_get() (dwc_eqos.h). */
 #ifndef NXP_MCXE_EMAC_STATS
 #define NXP_MCXE_EMAC_STATS     0
 #endif
@@ -96,21 +96,26 @@
 int nxp_mcxe_emac_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 
 /* Stop the MAC, its DMA and its interrupts, for example before the core
- * clock changes. nxp_mcxe_emac_init() starts it again. */
+ * clock changes, letting a frame in flight finish. nxp_mcxe_emac_init()
+ * starts it again. */
 void nxp_mcxe_emac_stop(void);
 
 /* MDIO address of the PHY, or -1 before the PHY was found. */
 int nxp_mcxe_emac_phy_addr(void);
 
 /* MDIO clause-22 read of the PHY (0xFFFF on error). After an MDIO
- * transfer times out, every read fails until nxp_mcxe_emac_init(). */
+ * transfer times out, every read fails until the MAC is reset again
+ * (nxp_mcxe_emac_init(), or a restart after a link change or bus
+ * error). */
 uint16_t nxp_mcxe_emac_phy_read(uint8_t reg);
 
 /* Non-zero when the PHY reports link up at 100 Mbit/s; a 10 Mbit/s link,
  * which this MAC does not carry over RMII, reads as down. A drop that
  * recovered between two calls is not reported. When the link is up with
  * another duplex than the MAC uses (e.g. after a replug), it restarts the
- * MAC to match, dropping the frames in the rings. Call it
+ * MAC to match, dropping the frames in the rings; 0 when that restart,
+ * or one after a bus error, failed and left the interface stopped, until
+ * nxp_mcxe_emac_init() succeeds again. Call it
  * periodically (e.g. once a second) to follow link changes: poll() and
  * send() do not read the PHY. */
 uint32_t nxp_mcxe_emac_link_up(void);
@@ -119,29 +124,6 @@ uint32_t nxp_mcxe_emac_link_up(void);
  * after one resets and restarts the MAC and DMA, dropping the frames in
  * the rings. */
 uint32_t nxp_mcxe_emac_bus_errors(void);
-
-#if NXP_MCXE_EMAC_STATS
-/* Driver counters since the last nxp_mcxe_emac_stats_reset(). Cycle
- * counts are core clock cycles; copy_cycles is included in rx_cycles and
- * tx_cycles. */
-struct nxp_mcxe_emac_stats {
-    uint64_t rx_cycles;         /* poll() calls that returned a frame */
-    uint64_t idle_cycles;       /* poll() calls that found no frame */
-    uint64_t tx_cycles;         /* send() calls */
-    uint64_t copy_cycles;       /* frame copies, both directions */
-    uint64_t rx_bytes;
-    uint64_t tx_bytes;
-    uint32_t rx_frames;
-    uint32_t tx_frames;
-    uint32_t tx_ring_full;      /* send() calls refused: ring full */
-    uint32_t rx_errors;         /* frames dropped: error status, or too long
-                                 * for the wolfIP buffer */
-    uint32_t core_hz;
-};
-
-void nxp_mcxe_emac_stats_get(struct nxp_mcxe_emac_stats *st);
-void nxp_mcxe_emac_stats_reset(void);
-#endif
 
 #if NXP_MCXE_EMAC_IRQ
 /* Interrupt handler for EMAC IRQ 105. */

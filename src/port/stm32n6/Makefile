@@ -6,7 +6,7 @@ ROOT := ../../..
 # Base compiler flags — Cortex-M55 soft-float
 CFLAGS := -mcpu=cortex-m55 -mthumb -mfloat-abi=soft -Os -ffreestanding -fdata-sections -ffunction-sections
 CFLAGS += -g -ggdb -Wall -Wextra -Werror
-CFLAGS += -I. -I$(ROOT) -I$(ROOT)/src -I$(ROOT)/src/port -I$(ROOT)/src/port/stm32
+CFLAGS += -I. -I$(ROOT) -I$(ROOT)/src -I$(ROOT)/src/port -I$(ROOT)/src/port/stm32 -I$(ROOT)/src/port/dwc_eqos
 CFLAGS += -DSTM32N6 -DTZEN_ENABLED=0
 EXTRA_CFLAGS ?=
 CFLAGS += $(EXTRA_CFLAGS)
@@ -21,7 +21,7 @@ LDFLAGS := -nostdlib -T $(LDSCRIPT) -Wl,-gc-sections
 
 # Source files
 SRCS := startup.c ivt.c syscalls.c
-SRCS += main.c $(ROOT)/src/port/stm32/stm32_eth.c $(ROOT)/src/wolfip.c
+SRCS += main.c $(ROOT)/src/port/stm32/stm32_eth.c $(ROOT)/src/port/dwc_eqos/dwc_eqos.c $(ROOT)/src/wolfip.c
 
 OBJS := $(patsubst %.c,%.o,$(SRCS))
 
@@ -41,7 +41,7 @@ clean:
 	rm -f *.o app.elf app.bin
 	rm -f $(ROOT)/src/*.o
 	rm -f $(ROOT)/src/port/*.o
-	rm -f $(ROOT)/src/port/stm32/*.o
+	rm -f $(ROOT)/src/port/stm32/*.o $(ROOT)/src/port/dwc_eqos/*.o
 
 size: app.elf
 	@echo "=== Memory Usage ==="

@@ -1108,8 +1108,9 @@ reset wolfBoot reads the trailer and swaps in the staged image.
 | File | Description |
 |------|-------------|
 | `main.c` | Application entry point, wolfIP initialization, echo server |
-| `../stm32/stm32_eth.c` | Ethernet MAC/DMA driver (shared) |
+| `../stm32/stm32_eth.c` | Ethernet PHY and chip setup (shared) |
 | `../stm32/stm32_eth.h` | Ethernet driver header (shared) |
+| `../dwc_eqos/dwc_eqos.c` | DWC EQoS MAC/DMA driver core (shared) |
 | `startup.c` | Startup code and data initialization |
 | `ivt.c` | Interrupt vector table |
 | `syscalls.c` | Newlib syscall stubs |
