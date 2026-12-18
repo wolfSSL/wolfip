@@ -27,6 +27,7 @@
 #define PHY_REG_BSR      0x01U
 #define PHY_REG_ID1      0x02U
 #define PHY_REG_ANAR     0x04U
+#define PHY_REG_ANLPAR   0x05U
 
 /* PHY BCR bits */
 #define PHY_BCR_RESET            (1U << 15)
@@ -40,10 +41,12 @@
 /* PHY BSR bits */
 #define PHY_BSR_LINK_STATUS      (1U << 2)
 #define PHY_BSR_AUTONEG_COMPLETE (1U << 5)
-#define PHY_BSR_10_HALF          (1U << 11)
-#define PHY_BSR_10_FULL          (1U << 12)
-#define PHY_BSR_100_HALF         (1U << 13)
-#define PHY_BSR_100_FULL         (1U << 14)
+
+/* ANAR and ANLPAR technology bits */
+#define PHY_AN_10_HALF           (1U << 5)
+#define PHY_AN_10_FULL           (1U << 6)
+#define PHY_AN_100_HALF          (1U << 7)
+#define PHY_AN_100_FULL          (1U << 8)
 
 #define PHY_ANAR_DEFAULT 0x01E1U
 
@@ -256,26 +259,34 @@ static void eth_phy_init(void)
     } while ((bsr & PHY_BSR_LINK_STATUS) == 0U && --timeout != 0U);
 }
 
-/* MAC speed and duplex from the PHY status register, 100 Mbit/s full
- * duplex without a PHY */
+/* MAC speed and duplex resolved from the abilities both ends advertise
+ * (IEEE 802.3 Annex 28B.3 priority). 100 Mbit/s full duplex without a PHY
+ * or a completed autonegotiation with a common mode. */
 static uint32_t eth_phy_mode(void)
 {
     uint32_t mode = DWC_EQOS_MODE_100M | DWC_EQOS_MODE_FULL;
     uint16_t bsr;
+    uint16_t common;
 
     if (phy_addr >= 0) {
         /* Read BSR twice (latched low). */
         bsr = eth_mdio_read((uint32_t)phy_addr, PHY_REG_BSR);
         bsr |= eth_mdio_read((uint32_t)phy_addr, PHY_REG_BSR);
 
-        if ((bsr & PHY_BSR_100_FULL) != 0U)
-            mode = DWC_EQOS_MODE_100M | DWC_EQOS_MODE_FULL;
-        else if ((bsr & PHY_BSR_100_HALF) != 0U)
-            mode = DWC_EQOS_MODE_100M;
-        else if ((bsr & PHY_BSR_10_FULL) != 0U)
-            mode = DWC_EQOS_MODE_FULL;
-        else
-            mode = 0U;
+        if ((bsr & PHY_BSR_AUTONEG_COMPLETE) != 0U) {
+            common = (uint16_t)(eth_mdio_read((uint32_t)phy_addr,
+                                              PHY_REG_ANAR) &
+                                eth_mdio_read((uint32_t)phy_addr,
+                                              PHY_REG_ANLPAR));
+            if ((common & PHY_AN_100_FULL) != 0U)
+                mode = DWC_EQOS_MODE_100M | DWC_EQOS_MODE_FULL;
+            else if ((common & PHY_AN_100_HALF) != 0U)
+                mode = DWC_EQOS_MODE_100M;
+            else if ((common & PHY_AN_10_FULL) != 0U)
+                mode = DWC_EQOS_MODE_FULL;
+            else if ((common & PHY_AN_10_HALF) != 0U)
+                mode = 0U;
+        }
     }
     return mode;
 }
