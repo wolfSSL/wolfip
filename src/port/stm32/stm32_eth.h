@@ -12,6 +12,9 @@
 #include <stdint.h>
 #include "wolfip.h"
 
+/* Returns PHY ID1 high byte << 16, 0x100 when the link is up and the PHY
+ * address; -1 on a bad argument or start failure, -2 when the MAC reset
+ * fails, -3 when PHY access over MDIO fails (the MAC is left stopped) */
 int stm32_eth_init(struct wolfIP_ll_dev *ll, const uint8_t *mac);
 void stm32_eth_get_stats(uint32_t *polls, uint32_t *pkts);
 uint32_t stm32_eth_get_rx_des3(void);

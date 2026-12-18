@@ -437,8 +437,14 @@ int stm32_eth_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
         return -1;
     }
 
-    phy_id1 = eth_mdio_read((uint32_t)phy_addr, PHY_REG_ID1);
-    phy_bsr = eth_mdio_read((uint32_t)phy_addr, PHY_REG_BSR);
+    /* An earlier MDIO timeout stays latched until the next reset, so these
+     * reads also fail after any failed PHY access during init */
+    if (dwc_eqos_mdio_read((uint32_t)phy_addr, PHY_REG_ID1, &phy_id1) != 0 ||
+            dwc_eqos_mdio_read((uint32_t)phy_addr, PHY_REG_BSR,
+                               &phy_bsr) != 0) {
+        dwc_eqos_stop();
+        return -3;
+    }
 
     return ((phy_id1 & 0xFF00u) << 8) | ((phy_bsr & 0x04u) ? 0x100 : 0) |
            (phy_addr & 0xFF);
