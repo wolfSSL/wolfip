@@ -10,7 +10,8 @@ only).
 
 | File | What it gives you |
 |------|-------------------|
-| `src/port/stm32/stm32_eth.c` / `.h` | Synopsys DWC GMAC MAC+DMA+PHY driver for H5/H7/N6 (and C5, via a one-line `STM32C5 -> STM32H5` alias). ETH1 at `0x40028000` on H5/C5. |
+| `src/port/stm32/stm32_eth.c` / `.h` | PHY setup, MAC address and N6 second DMA channel for H5/H7/N6 (and C5, via a one-line `STM32C5 -> STM32H5` alias), on the shared Synopsys DWC EQoS core `src/port/dwc_eqos/dwc_eqos.c`. |
+| `src/port/stm32/dwc_eqos_port.h` | Chip settings for the DWC EQoS core: ETH base (`0x40028000` on H5/C5), ring sizes, DMA bursts, `.eth_buffers` section. Add `-I$(ROOT)/src/port/dwc_eqos` and `dwc_eqos.c` to the build. |
 | `src/port/stm32/wolfssl.mk` | `WOLFSSL_ROOT`/`WOLFMQTT_ROOT` defaults, the `WOLFSSL_SRCS` TLS-1.3 source list, the optional `WOLFSSL_LOG_SRCS` (logging/error/wc_encrypt) group, and the `$(WOLFSSL_ROOT)/%.o` relaxed-warning rule. `include` it from a port Makefile. |
 | `src/port/wolfssl_io.c` | wolfIP <-> wolfSSL I/O callbacks (EAGAIN -> WANT_READ/WRITE, `-1` -> CONN_CLOSE). |
 | `src/port/tls_client.c` / `.h` | Shared TLS 1.3 client state machine. Build knobs (per-port `-D`): `TLS_CLIENT_MUTUAL_AUTH` (present a client cert from the port's `tls_certs.h`), `ENABLE_DHUK_KEY` (sign CertificateVerify via the DHUK PK callback), `TLS_CLIENT_CIPHER` (force one suite), `TLS_CLIENT_SETTLE_POLLS` (post-connect settle, default 10). Without `MUTUAL_AUTH` it is a plain one-way client (SNI via `tls_client_set_sni()`). |

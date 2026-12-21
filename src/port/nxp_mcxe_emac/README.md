@@ -1,15 +1,16 @@
 # wolfIP NXP MCX E EMAC port
 
-Ethernet driver for the EMAC (Synopsys Ethernet QoS) of NXP MCX E parts: it programs the EMAC, its clock muxes, clock gate and pins, and the LAN8741 PHY (over MDIO). It can be polled or interrupt driven, and needs no vendor SDK. It was written for and tested on the MCX E31B; register addresses, clocks, pins and the IRQ number follow that part. Per the MCX E3 Reference Manual (MCXEP172M160FB0RM, Rev. 5), the EMAC is also in the MCX E327 and E32B (same base address and IRQ 105), and not in the E315, E316 or E317. The driver runs on Cortex-M7_0 and uses its DTCM; the second core of the E327 and E32B is not supported.
+Ethernet port for the EMAC (Synopsys Ethernet QoS) of NXP MCX E parts: it sets up the EMAC clock muxes, clock gate and pins and the LAN8741 PHY (over MDIO), and runs the EMAC with the shared DWC EQoS driver core in [`../dwc_eqos`](../dwc_eqos/README.md), which the STM32 ports use too. It can be polled or interrupt driven, and needs no vendor SDK. It was written for and tested on the MCX E31B; register addresses, clocks, pins and the IRQ number follow that part. Per the MCX E3 Reference Manual (MCXEP172M160FB0RM, Rev. 5), the EMAC is also in the MCX E327 and E32B (same base address and IRQ 105), and not in the E315, E316 or E317. The driver runs on Cortex-M7_0 and uses its DTCM; the second core of the E327 and E32B is not supported.
 
-It is consumed by the wolfBoot test-app, which links wolfIP core and this driver. With networking enabled (`ENABLE_WOLFIP=1`) the test-app runs a TCP and UDP throughput server by default; the TFTP client test needs `WOLFBOOT_TEST_TFTP=1`. See [NXP MCXE31B: Network test](https://github.com/wolfSSL/wolfBoot/blob/master/docs/Targets.md#nxp-mcxe31b-network-test) in the wolfBoot `docs/Targets.md` for the build.
+It is consumed by the wolfBoot test-app, which links wolfIP core, this port and the DWC EQoS core. With networking enabled (`ENABLE_WOLFIP=1`) the test-app runs a TCP and UDP throughput server by default; the TFTP client test needs `WOLFBOOT_TEST_TFTP=1`. See [NXP MCXE31B: Network test](https://github.com/wolfSSL/wolfBoot/blob/master/docs/Targets.md#nxp-mcxe31b-network-test) in the wolfBoot `docs/Targets.md` for the build.
 
 ## Files
 
 - `nxp_mcxe_emac.h` - public API and build options.
 - `nxp_mcxe_emac_board.h` - board parameters: pin muxing, PHY reset pin, PHY address, crystal frequency.
-- `nxp_mcxe_emac.c` - clocks, pins, PHY reset and link wait, MAC/MTL/DMA start (MAC transmitter before the transmit DMA, ERR051222), descriptor rings, wolfIP poll/send callbacks, interrupt handler.
-- `nxp_mcxe_emac_regs.h` - the EMAC, MC_ME, MC_CGM, PLL, DCM_GPR, SIUL2, NVIC, SCB and DWT registers the driver uses (from the MCX E3 Reference Manual, MCXEP172M160FB0RM Rev. 5).
+- `nxp_mcxe_emac.c` - clocks, pins, PHY reset and link wait, link changes; the MAC, MTL and DMA, the descriptor rings, the wolfIP poll/send callbacks and the interrupt handler are in `../dwc_eqos/dwc_eqos.c`.
+- `dwc_eqos_port.h` - the settings of this part for the DWC EQoS core: base address, ring sizes, DMA bursts, the DTCM address translation, the interrupt.
+- `nxp_mcxe_emac_regs.h` - the EMAC base, MC_ME, MC_CGM, PLL, DCM_GPR, SIUL2, NVIC, SCB and DWT registers the port uses (from the MCX E3 Reference Manual, MCXEP172M160FB0RM Rev. 5).
 - `config.h` - wolfIP compile-time configuration for this port.
 
 ## Board
@@ -52,7 +53,7 @@ The EMAC receive and transmit clocks (MC_CGM muxes 7 and 8) run from the referen
 | `NXP_MCXE_EMAC_PBL` | `8` | DMA burst length in beats. |
 | `NXP_MCXE_EMAC_SYSBUS` | `0x1001` | `DMA_SysBus_Mode`: fixed, address-aligned bursts (FB, AAL), slightly faster on transmit than the reset value 0 |
 | `NXP_MCXE_EMAC_TX_OSF` | `1` | transmit DMA operates on the second frame. |
-| `NXP_MCXE_EMAC_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying, and the sends refused because the transmit ring was full; read with `nxp_mcxe_emac_stats_get()`. The wolfBoot test-app throughput test uses it for its CPU breakdown. |
+| `NXP_MCXE_EMAC_STATS` | `0` | `1`: count frames and the core cycles (DWT) spent receiving, sending, polling an empty ring, copying, and the sends refused because the transmit ring was full; read with `dwc_eqos_stats_get()` (`dwc_eqos.h`). The wolfBoot test-app throughput test uses it for its CPU breakdown. |
 
 ## Data path
 
@@ -60,11 +61,12 @@ wolfIP hands the driver its own buffers: `poll()` must fill the buffer it is giv
 
 - Receive: the DMA writes each frame into one of the receive ring buffers (8 by default, 1536 bytes, one frame each, FCS stripped). `poll()` copies it into the wolfIP buffer and hands the descriptor back to the DMA. Frames with an error status are dropped in the same call, so that `poll()` returns 0 only when the ring is empty.
 - Transmit: `send()` takes frames of up to 1518 bytes (a VLAN-tagged frame), as the MAC appends the 4-byte FCS. It copies each frame into one of the transmit ring buffers (8 by default) and returns while the MAC sends it in the background; the MAC pads short frames. When all are in use, `send()` returns `-WOLFIP_EAGAIN` at once and wolfIP retries: a queued TCP segment stays queued, and a refused ACK is sent again.
+- `nxp_mcxe_emac_stop()` lets a frame in flight finish before it turns the MAC transmitter off.
 - A fatal bus error stops the EMAC DMA. The next `poll()` or `send()` resets the MAC and DMA and starts them again with fresh rings, dropping the frames that were in them; `nxp_mcxe_emac_bus_errors()` counts these errors.
 
 ## Memory
 
-The descriptor rings and frame buffers (25 KB by default, the driver's `.bss`) must be in the CM7_0 DTCM. The core does not cache the DTCM, and the EMAC DMA reaches it through its backdoor port (`0x21000000`), so the driver does no cache maintenance. `nxp_mcxe_emac_init()` returns -5 when the D-cache is on and the buffers are elsewhere. The wolfIP buffers need no special placement: only the core reads and writes them.
+The descriptor rings and frame buffers (25 KB by default, the `.bss` of `dwc_eqos.c`) must be in the CM7_0 DTCM. The core does not cache the DTCM, and the EMAC DMA reaches it through its backdoor port (`0x21000000`), so the driver does no cache maintenance. `nxp_mcxe_emac_init()` returns -5 when the D-cache is on and the buffers are elsewhere. The wolfIP buffers need no special placement: only the core reads and writes them.
 
 `config.h` sets `LINK_MTU` to 1518, the largest frame the driver sends, so wolfIP rejects longer frames before it queues them. It defaults `RXBUF_SIZE` and `TXBUF_SIZE` to 1536 bytes, which allows one TCP segment in flight. The wolfBoot test-app sets both to 9216 (6 segments) and places the wolfIP state in SRAM.
 

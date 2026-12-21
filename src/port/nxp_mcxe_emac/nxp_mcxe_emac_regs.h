@@ -1,12 +1,12 @@
 /* nxp_mcxe_emac_regs.h
  *
- * Register definitions used by the NXP MCX E EMAC ethernet driver: the EMAC
- * (Synopsys Ethernet QoS) MAC, MTL and DMA, clock gating (MC_ME), the EMAC
- * clock muxes (MC_CGM), the RMII select (DCM_GPR), pin muxing (SIUL2) and
- * the Cortex-M7 NVIC, SCB and DWT. Offsets and bits are from the MCX E3
- * Reference Manual (MCXEP172M160FB0RM, Rev. 5), which covers the MCX E31B,
- * E327 and E32B that have the EMAC; the pin and input mux numbers are those
- * of the MCX E31B (its IOMUX attachment).
+ * Register definitions used by the NXP MCX E EMAC ethernet port: the EMAC
+ * base, clock gating (MC_ME), the EMAC clock muxes (MC_CGM), the RMII select
+ * (DCM_GPR), pin muxing (SIUL2) and the Cortex-M7 NVIC, SCB and DWT.
+ * Offsets and bits are from the MCX E3 Reference Manual (MCXEP172M160FB0RM,
+ * Rev. 5), which covers the MCX E31B, E327 and E32B that have the EMAC; the
+ * pin and input mux numbers are those of the MCX E31B (its IOMUX
+ * attachment).
  *
  * Copyright (C) 2026 wolfSSL Inc.
  *
@@ -34,118 +34,12 @@
 #define EMAC_REG32(addr)        (*(volatile uint32_t *)(addr))
 #define EMAC_REG8(addr)         (*(volatile uint8_t *)(addr))
 
-/* EMAC: MAC */
+/* EMAC (Synopsys Ethernet QoS): the MAC, MTL and DMA registers are in
+ * ../dwc_eqos/dwc_eqos_regs.h */
 #define EMAC_BASE               0x40480000UL
-#define EMAC_MAC_CONFIG         EMAC_REG32(EMAC_BASE + 0x0000UL)
-#define EMAC_MAC_PKT_FILTER     EMAC_REG32(EMAC_BASE + 0x0008UL)
-#define EMAC_MAC_RXQ_CTRL0      EMAC_REG32(EMAC_BASE + 0x00A0UL)
-#define EMAC_MAC_INT_ENABLE     EMAC_REG32(EMAC_BASE + 0x00B4UL)
-#define EMAC_MAC_HW_FEATURE1    EMAC_REG32(EMAC_BASE + 0x0120UL)
-#define EMAC_MAC_MDIO_ADDR      EMAC_REG32(EMAC_BASE + 0x0200UL)
-#define EMAC_MAC_MDIO_DATA      EMAC_REG32(EMAC_BASE + 0x0204UL)
-#define EMAC_MAC_ADDR0_HIGH     EMAC_REG32(EMAC_BASE + 0x0300UL)
-#define EMAC_MAC_ADDR0_LOW      EMAC_REG32(EMAC_BASE + 0x0304UL)
-
-#define EMAC_MAC_CONFIG_RE      (1UL << 0)
-#define EMAC_MAC_CONFIG_TE      (1UL << 1)
-#define EMAC_MAC_CONFIG_DM      (1UL << 13)     /* full duplex */
-#define EMAC_MAC_CONFIG_FES     (1UL << 14)     /* 100 Mbit/s */
-#define EMAC_MAC_CONFIG_PS      (1UL << 15)     /* MII/RMII port */
-#define EMAC_MAC_CONFIG_ACS     (1UL << 20)     /* strip pad and FCS */
-#define EMAC_MAC_CONFIG_CST     (1UL << 21)     /* strip FCS, all types */
-
-#define EMAC_MAC_PKT_FILTER_PM  (1UL << 4)      /* pass all multicast */
-
-#define EMAC_MAC_RXQ_CTRL0_RXQ0EN_DCB   (2UL << 0)
-
-/* Transmit and receive FIFO sizes: 128 << n bytes */
-#define EMAC_HW_FEATURE1_RXFIFOSIZE(r)  ((r) & 0x1FUL)
-#define EMAC_HW_FEATURE1_TXFIFOSIZE(r)  (((r) >> 6) & 0x1FUL)
-
-#define EMAC_MDIO_ADDR_GB       (1UL << 0)      /* busy */
-#define EMAC_MDIO_ADDR_GOC_WRITE (1UL << 2)
-#define EMAC_MDIO_ADDR_GOC_READ (3UL << 2)
-#define EMAC_MDIO_ADDR_CR(x)    (((uint32_t)(x) & 0xFUL) << 8)
-#define EMAC_MDIO_ADDR_CR_MASK  (0xFUL << 8)
-#define EMAC_MDIO_ADDR_RDA(x)   (((uint32_t)(x) & 0x1FUL) << 16)
-#define EMAC_MDIO_ADDR_PA(x)    (((uint32_t)(x) & 0x1FUL) << 21)
-#define EMAC_MDIO_DATA_GD_MASK  0xFFFFUL
-
-#define EMAC_MAC_ADDR_HIGH_AE   (1UL << 31)
-
-/* EMAC: MMC counters */
-#define EMAC_MMC_RX_INT_MASK    EMAC_REG32(EMAC_BASE + 0x070CUL)
-#define EMAC_MMC_TX_INT_MASK    EMAC_REG32(EMAC_BASE + 0x0710UL)
+/* MMC frame preemption counter interrupt masks */
 #define EMAC_MMC_FPE_TX_INT_MASK EMAC_REG32(EMAC_BASE + 0x08A4UL)
 #define EMAC_MMC_FPE_RX_INT_MASK EMAC_REG32(EMAC_BASE + 0x08C4UL)
-#define EMAC_RX_CRC_ERRORS      EMAC_REG32(EMAC_BASE + 0x0794UL)
-#define EMAC_RX_FIFO_OVERFLOWS  EMAC_REG32(EMAC_BASE + 0x07D4UL)
-
-/* EMAC: MTL queue 0 */
-#define EMAC_MTL_TXQ0_OP_MODE   EMAC_REG32(EMAC_BASE + 0x0D00UL)
-#define EMAC_MTL_RXQ0_OP_MODE   EMAC_REG32(EMAC_BASE + 0x0D30UL)
-
-#define EMAC_MTL_TXQ_OP_FTQ     (1UL << 0)      /* flush */
-#define EMAC_MTL_TXQ_OP_TSF     (1UL << 1)      /* store and forward */
-#define EMAC_MTL_TXQ_OP_TXQEN   (2UL << 2)      /* enabled */
-#define EMAC_MTL_TXQ_OP_TQS(x)  (((uint32_t)(x) & 0x1FUL) << 16)
-#define EMAC_MTL_RXQ_OP_RSF     (1UL << 5)      /* store and forward */
-#define EMAC_MTL_RXQ_OP_RQS(x)  (((uint32_t)(x) & 0x1FUL) << 20)
-
-/* EMAC: DMA and DMA channel 0 */
-#define EMAC_DMA_MODE           EMAC_REG32(EMAC_BASE + 0x1000UL)
-#define EMAC_DMA_SYSBUS_MODE    EMAC_REG32(EMAC_BASE + 0x1004UL)
-#define EMAC_DMA_CH0_CTRL       EMAC_REG32(EMAC_BASE + 0x1100UL)
-#define EMAC_DMA_CH0_TX_CTRL    EMAC_REG32(EMAC_BASE + 0x1104UL)
-#define EMAC_DMA_CH0_RX_CTRL    EMAC_REG32(EMAC_BASE + 0x1108UL)
-#define EMAC_DMA_CH0_TXDESC_LIST EMAC_REG32(EMAC_BASE + 0x1114UL)
-#define EMAC_DMA_CH0_RXDESC_LIST EMAC_REG32(EMAC_BASE + 0x111CUL)
-#define EMAC_DMA_CH0_TXDESC_TAIL EMAC_REG32(EMAC_BASE + 0x1120UL)
-#define EMAC_DMA_CH0_RXDESC_TAIL EMAC_REG32(EMAC_BASE + 0x1128UL)
-#define EMAC_DMA_CH0_TXDESC_RLEN EMAC_REG32(EMAC_BASE + 0x112CUL)
-#define EMAC_DMA_CH0_RXDESC_RLEN EMAC_REG32(EMAC_BASE + 0x1130UL)
-#define EMAC_DMA_CH0_INT_EN     EMAC_REG32(EMAC_BASE + 0x1134UL)
-#define EMAC_DMA_CH0_STAT       EMAC_REG32(EMAC_BASE + 0x1160UL)
-#define EMAC_DMA_CH0_MISS_FRAMES EMAC_REG32(EMAC_BASE + 0x1164UL)
-
-#define EMAC_DMA_MODE_SWR       (1UL << 0)
-
-/* DMA_SysBus_Mode (AHB master) */
-#define EMAC_DMA_SYSBUS_FB      (1UL << 0)      /* fixed bursts */
-#define EMAC_DMA_SYSBUS_AAL     (1UL << 12)     /* address-aligned beats */
-#define EMAC_DMA_SYSBUS_MB      (1UL << 14)     /* mixed bursts */
-
-#define EMAC_DMA_TX_CTRL_ST     (1UL << 0)
-#define EMAC_DMA_TX_CTRL_OSF    (1UL << 4)      /* operate on second frame */
-#define EMAC_DMA_TX_CTRL_TXPBL(x) (((uint32_t)(x) & 0x3FUL) << 16)
-#define EMAC_DMA_RX_CTRL_SR     (1UL << 0)
-/* Receive buffer size, in bytes, bits 13:2 of it in bits 14:3 */
-#define EMAC_DMA_RX_CTRL_RBSZ(x) ((((uint32_t)(x) >> 2) & 0xFFFUL) << 3)
-#define EMAC_DMA_RX_CTRL_RXPBL(x) (((uint32_t)(x) & 0x3FUL) << 16)
-
-/* DMA_CH0_Interrupt_Enable and DMA_CH0_Status share the bit layout; the
- * status bits are write 1 to clear. */
-#define EMAC_DMA_INT_TI         (1UL << 0)      /* transmit complete */
-#define EMAC_DMA_INT_RI         (1UL << 6)      /* receive complete */
-#define EMAC_DMA_INT_RBU        (1UL << 7)      /* receive buffer unavailable */
-#define EMAC_DMA_INT_FBE        (1UL << 12)     /* fatal bus error */
-#define EMAC_DMA_INT_AI         (1UL << 14)     /* abnormal summary */
-#define EMAC_DMA_INT_NI         (1UL << 15)     /* normal summary */
-
-/* Descriptors (read format written by the driver, write-back format
- * written by the DMA). RDES3 / TDES3: */
-#define EMAC_DES3_OWN           (1UL << 31)
-#define EMAC_RDES3_IOC          (1UL << 30)
-#define EMAC_RDES3_BUF1V        (1UL << 24)
-#define EMAC_RDES3_CTXT         (1UL << 30)     /* write-back */
-#define EMAC_RDES3_FD           (1UL << 29)     /* write-back */
-#define EMAC_RDES3_LD           (1UL << 28)     /* write-back */
-#define EMAC_RDES3_ES           (1UL << 15)     /* write-back: error summary */
-#define EMAC_RDES3_PL_MASK      0x7FFFUL        /* write-back: frame length */
-#define EMAC_TDES2_B1L(x)       ((uint32_t)(x) & 0x3FFFUL)
-#define EMAC_TDES3_FD           (1UL << 29)
-#define EMAC_TDES3_LD           (1UL << 28)
-#define EMAC_TDES3_FL(x)        ((uint32_t)(x) & 0x7FFFUL)
 
 /* EMAC interrupt: IRQ 105 is the common line (sbd_intr), which carries
  * every DMA channel event while DMA_Mode[INTM] is 0 (reset value). */
