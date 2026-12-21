@@ -49,7 +49,7 @@ The port must define `DWC_EQOS_BASE` and `DWC_EQOS_MDIO_CR` (the MDIO_Address cl
 
 ## Data path
 
-- Receive: the DMA writes each frame into one ring buffer. `poll()` copies it into the wolfIP buffer and hands the descriptor back. Frames with an error status are dropped in the same call, so that `poll()` returns 0 only when the ring is empty. The receive tail pointer stays at the end of the ring.
+- Receive: the DMA writes each frame into one ring buffer. `poll()` copies it into the wolfIP buffer and hands the descriptor back. Frames with a CRC, overflow, receive, watchdog or giant error are dropped in the same call, so that `poll()` returns 0 only when the ring is empty. A dribble-bit error alone does not drop the frame: the CRC is good, and on the STM32N6 the RMII receive path flags good frames with it after about half of MAC resets, for the whole session (the MMC alignment error counter rises while the CRC error counter stays at 0). ST is investigating a similar issue, but it is not confirmed as of 15-Dec-2026.  The receive tail pointer stays at the end of the ring.
 - Transmit: `send()` copies the frame into a ring buffer and returns while the MAC sends it; the MAC pads short frames and appends the FCS. One descriptor stays free, so a full ring is never read as empty. When the ring is full, `send()` returns `-WOLFIP_EAGAIN` at once and wolfIP retries.
 - `dwc_eqos_stop()` clears the transmit DMA start bit and waits (bounded by `DWC_EQOS_STOP_TIMEOUT_US`) for the DMA to stop and MTL queue 0 to drain before the MAC transmitter turns off, so the transmit DMA never runs with TE at 0.
 - A fatal bus error stops the DMA. The next `poll()` or `send()` resets the MAC and DMA and starts them again with fresh rings; `dwc_eqos_bus_errors()` counts them.
