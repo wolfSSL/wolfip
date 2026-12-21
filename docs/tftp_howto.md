@@ -226,7 +226,9 @@ cfg.max_image_size = WOLFBOOT_PARTITION_SIZE;   /* hard cap, refuses bigger */
 wolftftp_client_init(&g_client, &tx, &io, &cfg);
 server_ep.ip = server_ip;            /* host byte order */
 server_ep.port = WOLFTFTP_PORT;      /* 69 */
-wolftftp_client_start_rrq(&g_client, &server_ep, filename);
+if (wolftftp_client_start_rrq(&g_client, &server_ep, filename) != 0) {
+    /* request not sent: do not poll for a result */
+}
 ```
 
 Then drive it from your poll loop — pump received datagrams into the engine and
@@ -254,8 +256,10 @@ void tftp_client_demo_poll(uint32_t now_ms)
 }
 ```
 
-Poll the result with `wolftftp_client_status()`: a positive value means "in
-progress," `0` means success, and a negative value is a `WOLFTFTP_ERR_*` code.
+Poll the result with `wolftftp_client_status()`: `WOLFTFTP_STATUS_IN_PROGRESS`
+(a positive value) means "in progress," `0` means success, and a negative value is a `WOLFTFTP_ERR_*` code.
+A client that was never started also reports `0`, so only trust it after
+`wolftftp_client_start_rrq()` returned `0`.
 
 ## 7. Writing a server
 

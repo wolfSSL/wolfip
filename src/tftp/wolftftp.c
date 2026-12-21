@@ -886,6 +886,9 @@ int wolftftp_client_status(const struct wolftftp_client *client)
 {
     if (client == NULL)
         return -WOLFIP_EINVAL;
+    if (client->state == WOLFTFTP_CLIENT_WAIT_FIRST ||
+            client->state == WOLFTFTP_CLIENT_RECV_DATA)
+        return WOLFTFTP_STATUS_IN_PROGRESS;
     return client->last_status;
 }
 
