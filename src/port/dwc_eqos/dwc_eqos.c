@@ -322,7 +322,8 @@ static void hw_start(void)
         cfg |= EQOS_MAC_CONFIG_DM;
 
     /* DMA channel 0: descriptors in a ring, one buffer each. The receive
-     * tail stays at the end of the ring. */
+     * tail points at the last descriptor handed back, which the DMA does
+     * not use until the next one is handed back. */
     rings_init();
     EQOS_DMA_CH0_CTRL = DWC_EQOS_CH_CTRL;
     EQOS_DMA_CH0_TXDESC_RLEN = TX_DESC_NUM - 1U;
@@ -330,7 +331,7 @@ static void hw_start(void)
     EQOS_DMA_CH0_TXDESC_LIST = desc_addr(g_tx_desc, 0U);
     EQOS_DMA_CH0_RXDESC_LIST = desc_addr(g_rx_desc, 0U);
     EQOS_DMA_CH0_TXDESC_TAIL = desc_addr(g_tx_desc, 0U);
-    EQOS_DMA_CH0_RXDESC_TAIL = desc_addr(g_rx_desc, RX_DESC_NUM);
+    EQOS_DMA_CH0_RXDESC_TAIL = desc_addr(g_rx_desc, RX_DESC_NUM - 1U);
     EQOS_DMA_SYSBUS_MODE = DWC_EQOS_SYSBUS;
     EQOS_DMA_CH0_TX_CTRL = EQOS_DMA_TX_CTRL_TXPBL(DWC_EQOS_PBL)
 #if DWC_EQOS_TX_OSF
@@ -382,14 +383,16 @@ static void hw_start(void)
     g_running = 1;
 }
 
-/* Give the current receive descriptor back to the DMA and tell it, in case
- * it suspended on a full ring */
+/* Give the current receive descriptor back to the DMA and move the tail to
+ * it. The DMA owns the descriptors before the tail, and it leaves a suspend
+ * on a full ring only when the tail value changes: rewriting one fixed value
+ * left the STM32H7 stalled after each burst. */
 static void rx_release(void)
 {
     rx_desc_arm(g_rx_idx);
     DSB();
+    EQOS_DMA_CH0_RXDESC_TAIL = desc_addr(g_rx_desc, g_rx_idx);
     g_rx_idx = (g_rx_idx + 1U) % RX_DESC_NUM;
-    EQOS_DMA_CH0_RXDESC_TAIL = desc_addr(g_rx_desc, RX_DESC_NUM);
 }
 
 int dwc_eqos_set_mode(uint32_t mode)
