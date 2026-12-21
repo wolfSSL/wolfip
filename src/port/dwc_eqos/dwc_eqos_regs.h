@@ -149,8 +149,8 @@
 #define EQOS_RDES3_LD           (1UL << 28)     /* write-back */
 #define EQOS_RDES3_ES           (1UL << 15)     /* write-back: error summary */
 /* Write-back errors that corrupt the frame: CRC, giant, watchdog, overflow
- * and receive error. ES also covers a dribble nibble (bit 19), which leaves
- * a frame with a good CRC intact. */
+ * and receive error. Each also sets ES. ES also covers a dribble nibble
+ * (bit 19), which leaves a frame with a good CRC intact. */
 #define EQOS_RDES3_ERRORS       ((1UL << 24) | (1UL << 23) | (1UL << 22) | \
                                  (1UL << 21) | (1UL << 20))
 #define EQOS_RDES3_PL_MASK      0x7FFFUL        /* write-back: frame length */

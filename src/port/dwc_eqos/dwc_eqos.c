@@ -450,6 +450,7 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
     uint32_t des3;
     uint32_t flen;
     uint32_t n;
+    int bad;
     int ret = 0;
     (void)dev;
 
@@ -464,7 +465,9 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
      * descriptor. wolfIP takes 0 as "ring empty", so returning 0 for a bad
      * frame would leave the rest of a full ring for the next poll. A
      * dribble nibble alone is kept: the STM32N6 RMII receive path flags
-     * good frames with it after some resets (see README). */
+     * good frames with it after some resets (see README). The error bits
+     * count only with the ES summary bit, as the m33mu emulator leaves
+     * BUF1V (bit 24, CE in the write-back) set in good frames. */
     for (n = 0; n < RX_DESC_NUM && ret == 0; n++) {
         d = &g_rx_desc[g_rx_idx];
         des3 = d->des3;
@@ -484,8 +487,11 @@ static int eth_poll(struct wolfIP_ll_dev *dev, void *frame, uint32_t len)
 
         DMB();
         flen = des3 & EQOS_RDES3_PL_MASK;
-        if ((des3 & (EQOS_RDES3_FD | EQOS_RDES3_LD | EQOS_RDES3_ERRORS |
-                     EQOS_RDES3_CTXT)) == (EQOS_RDES3_FD | EQOS_RDES3_LD) &&
+        bad = (des3 & EQOS_RDES3_ES) != 0U &&
+              (des3 & EQOS_RDES3_ERRORS) != 0U;
+        if (!bad && (des3 & (EQOS_RDES3_FD | EQOS_RDES3_LD |
+                             EQOS_RDES3_CTXT)) ==
+                    (EQOS_RDES3_FD | EQOS_RDES3_LD) &&
                 flen > 0U && flen <= len && flen <= DWC_EQOS_BUF_SIZE &&
                 frame != NULL) {
             frame_copy((uint8_t *)frame, g_rx_buf[g_rx_idx], flen);
