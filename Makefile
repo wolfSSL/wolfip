@@ -164,6 +164,7 @@ CPPCHECK_FLAGS=--enable=warning,performance,portability,missingInclude \
 			   --suppress=preprocessorErrorDirective:src/supplicant/supplicant_features.h \
 			   --suppress=comparePointers:src/port/stm32h563/boards/stm32h563zi_nucleo/startup.c \
 			   --suppress=comparePointers:src/port/stm32h563/boards/stm32h563zi_nucleo/syscalls.c \
+			   --suppress=comparePointers:src/port/xmc4700/boards/xmc4700_relax/startup.c \
 			   --disable=style \
 			   --std=c99 --language=c \
 			   --platform=unix64 \
