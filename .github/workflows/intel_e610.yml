@@ -1,0 +1,59 @@
+name: Intel E610 driver
+
+on:
+  push:
+    branches: [ 'master', 'main', 'release/**' ]
+  pull_request:
+    branches: [ '*' ]
+
+jobs:
+  intel_e610_unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Register-model unit test
+        run: |
+          set -euo pipefail
+          make build/test-intel-e610
+          ./build/test-intel-e610
+
+      - name: Unit test under ASan and UBSan
+        run: |
+          set -euo pipefail
+          rm -f build/test-intel-e610
+          make build/test-intel-e610 \
+            EXTRA_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          ./build/test-intel-e610
+
+      - name: Freestanding x86_64 and i386 builds (bootloader stage)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib
+          for arch in -m64 -m32; do
+            gcc $arch -Wall -Wextra -Werror -Wdeclaration-after-statement \
+              -DWOLFIP_NO_SYS_HEADERS -I. -Isrc/port/intel_e610 \
+              -ffreestanding -fno-stack-protector -mno-red-zone -O2 \
+              -c src/port/intel_e610/intel_e610.c -o build/intel_e610.o
+            size build/intel_e610.o
+          done
+
+      - name: wolfBoot x86 stage-2 flags, no Makefile
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          gcc -m64 -ffreestanding -nostdlib -fno-PIC -mno-sse -Os \
+            -Wall -Wextra -Werror \
+            -Isrc/port/intel_e610 -Isrc -I. \
+            -c src/port/intel_e610/intel_e610.c -o build/intel_e610_wb.o
+          nm -u build/intel_e610_wb.o
+          # Only the wolfIP calls and what wolfBoot's runtime provides.
+          extra=$(nm -u build/intel_e610_wb.o | awk '{print $2}' | \
+            grep -vxE 'wolfIP_init_static|wolfIP_getdev|wolfIP_ipconfig_set|memset|memcpy' || true)
+          if [ -n "$extra" ]; then
+            echo "unexpected undefined symbols: $extra"
+            exit 1
+          fi
