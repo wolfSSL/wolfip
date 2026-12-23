@@ -408,6 +408,8 @@ START_TEST(test_tftp_client_rrq_oack_and_data_success)
     ck_assert_int_eq(wolftftp_client_start_rrq(&client, &srv, "fw.bin"), 0);
     ck_assert_int_eq(ctx.send_calls, 1);
     ck_assert_uint_eq(client.state, WOLFTFTP_CLIENT_WAIT_FIRST);
+    ck_assert_int_eq(wolftftp_client_status(&client),
+        WOLFTFTP_STATUS_IN_PROGRESS);
 
     len = wolftftp_build_oack(pkt, sizeof(pkt), &client.neg,
         WOLFTFTP_OPT_BLKSIZE | WOLFTFTP_OPT_TIMEOUT | WOLFTFTP_OPT_WINDOWSIZE);
@@ -424,6 +426,9 @@ START_TEST(test_tftp_client_rrq_oack_and_data_success)
     ck_assert_int_eq(ctx.write_calls, 1);
     ck_assert_int_eq(ctx.hash_calls, 1);
     ck_assert_int_eq(ctx.send_calls, 2);
+    ck_assert_uint_eq(client.state, WOLFTFTP_CLIENT_RECV_DATA);
+    ck_assert_int_eq(wolftftp_client_status(&client),
+        WOLFTFTP_STATUS_IN_PROGRESS);
 
     memcpy(pkt + 4, "end", 3);
     len = wolftftp_build_data(pkt, sizeof(pkt), 2, pkt + 4, 3);
@@ -434,6 +439,7 @@ START_TEST(test_tftp_client_rrq_oack_and_data_success)
     ck_assert_int_eq(ctx.close_calls, 1);
     ck_assert_int_eq(ctx.close_status, 0);
     ck_assert_uint_eq(client.state, WOLFTFTP_CLIENT_COMPLETE);
+    ck_assert_int_eq(wolftftp_client_status(&client), 0);
     ck_assert_mem_eq(ctx.write_buf, "abcdefghijklmnopend", 19);
 }
 END_TEST
@@ -562,7 +568,10 @@ START_TEST(test_tftp_client_poll_and_status_paths)
     ck_assert_int_eq(wolftftp_client_status(NULL), -WOLFIP_EINVAL);
     ck_assert_int_eq(wolftftp_client_poll(NULL, 0), -WOLFIP_EINVAL);
     ck_assert_int_eq(wolftftp_client_poll(&client, 0), 0);
+    ck_assert_int_eq(wolftftp_client_status(&client), 0);
     ck_assert_int_eq(wolftftp_client_start_rrq(&client, &srv, "fw.bin"), 0);
+    ck_assert_int_eq(wolftftp_client_status(&client),
+        WOLFTFTP_STATUS_IN_PROGRESS);
     ck_assert_int_eq(wolftftp_client_start_rrq(&client, &srv, "fw.bin"),
         WOLFTFTP_ERR_STATE);
     ck_assert_int_eq(wolftftp_client_poll(&client, 10), 0);
