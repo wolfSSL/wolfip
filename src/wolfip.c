@@ -63,8 +63,16 @@
 #ifndef WOLFIP_ENABLE_DHCP
 #define WOLFIP_ENABLE_DHCP 1
 #endif
+
 #if WOLFIP_ENABLE_DHCP && defined(MAX_UDPSOCKETS) && (MAX_UDPSOCKETS < 1)
 #error "WOLFIP_ENABLE_DHCP requires MAX_UDPSOCKETS >= 1"
+#endif
+
+/* Answer ICMP and ICMPv6 echo requests (ping). 0 drops them instead, a
+ * deliberate deviation from RFC 1122 3.2.2.6 and RFC 4443 4.1 for devices
+ * that must not answer ping. */
+#ifndef WOLFIP_ENABLE_ICMP_ECHO
+#define WOLFIP_ENABLE_ICMP_ECHO 1
 #endif
 
 #define WOLFIP_LOOPBACK_IP 0x7F000001U
@@ -12058,6 +12066,11 @@ static void icmp_input(struct wolfIP *s, unsigned int if_idx, struct wolfIP_ip_p
         icmp_try_recv(s, if_idx, icmp, len);
         return;
     }
+#if !WOLFIP_ENABLE_ICMP_ECHO
+    /* Not answered, and not handed to ICMP sockets either. */
+    if (icmp->type == ICMP_ECHO_REQUEST)
+        return;
+#endif
     if (!DHCP_IS_RUNNING(s) && (icmp->type == ICMP_ECHO_REQUEST)) {
         ip4 dst = ee32(ip->dst);
         int dst_match = 0;
