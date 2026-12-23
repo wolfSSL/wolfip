@@ -1998,6 +1998,12 @@ Suite *wolf_suite(void)
     tcase_add_test(tc_core, test_poll_tx_tcp_send_eagain_breaks_loop);
     tcase_add_test(tc_core, test_poll_tx_tcp_zero_window_starts_persist);
     tcase_add_test(tc_core, test_poll_tx_tcp_zero_window_probe_fires_under_fast_poll);
+    tcase_add_test(tc_core, test_poll_tx_tcp_persist_probe_acked_resumes_send);
+    tcase_add_test(tc_core, test_tcp_persist_probe_ack_allows_one_byte);
+    tcase_add_test(tc_core, test_tcp_persist_probe_ack_with_fin_enters_close_wait);
+    tcase_add_test(tc_core, test_tcp_persist_probe_seq_for_rst_and_pure_ack);
+    tcase_add_test(tc_core, test_tcp_persist_probes_deliver_whole_segment);
+    tcase_add_test(tc_core, test_tcp_persist_probe_send_failure_allows_no_ack);
     tcase_add_test(tc_core, test_poll_tx_tcp_retransmit_replay);
     tcase_add_test(tc_core, test_poll_tx_tcp_loopback_path);
     tcase_add_test(tc_core, test_poll_tx_udp_sends_on_arp_hit);
