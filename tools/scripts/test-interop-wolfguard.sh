@@ -168,7 +168,15 @@ make distclean 2>&1 | tail -1
     --with-linux-source="$LINUX_SRC" \
     --prefix="$(pwd)/linuxkm/build" 2>&1 | tail -3
 
-make -j"$(nproc)" module 2>&1 | tail -3
+# gcc 15 reports a false maybe-uninitialized in wolfSSL's aes.c GcmImLoad(),
+# and the kernel module build uses -Werror
+export KERNEL_EXTRA_CFLAGS="${KERNEL_EXTRA_CFLAGS:-} -Wno-error=maybe-uninitialized"
+if ! make -j"$(nproc)" module > module-build.log 2>&1; then
+    err "wolfSSL kernel module build failed"
+    grep -A 3 'error:' module-build.log | head -40 || true
+    tail -5 module-build.log
+    exit 1
+fi
 make install 2>&1 | tail -1
 
 # wolfSSL's make install doesn't copy linuxkm subheaders into the prefix.
