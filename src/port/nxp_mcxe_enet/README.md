@@ -1,6 +1,6 @@
 # wolfIP NXP MCX E247 port
 
-Ethernet driver for the NXP MCX E247: it programs the ENET MAC and the PHY (over MDIO, with the clause-22 registers every PHY has). It can be polled or interrupt driven.
+Ethernet driver for the NXP MCX E247 and the S32K148, which have the same ENET: it programs the ENET MAC and the PHY (over MDIO, with the clause-22 registers every PHY has). It can be polled or interrupt driven.
 
 It is consumed by the wolfBoot test-app, which links wolfIP core and this driver. With networking enabled (`ENABLE_WOLFIP=1`) the test-app runs a TCP and UDP throughput server by default; the TFTP client test needs `WOLFBOOT_TEST_TFTP=1`. See [NXP MCXE247: Network test](https://github.com/wolfSSL/wolfBoot/blob/master/docs/Targets.md#nxp-mcxe247-network-test) in the wolfBoot `docs/Targets.md` for the build.
 
@@ -16,7 +16,7 @@ It is consumed by the wolfBoot test-app, which links wolfIP core and this driver
 
 `nxp_mcxe_enet_board.h` holds everything that depends on the board. Its defaults target the FRDM-MCXE247: RMII to a LAN8741A-EN PHY at MDIO address 0, 50 MHz RMII reference clock on PTD11 from the board oscillator, and PHY reset on PTC3. Each value can be overridden from CFLAGS or a header included first.
 
-The driver finds the PHY on the MDIO bus, resets it and runs auto-negotiation with the shared NXP helper `../common/nxp_phy.h`, and reads the negotiated speed and duplex from the standard advertisement registers, so it works with any clause-22 PHY. The one exception is a link partner that does not auto-negotiate: the PHY then links by parallel detection, which leaves the partner's abilities empty. A Microchip LAN8710, LAN8720, LAN8740, LAN8741 (on the FRDM-MCXE247) or LAN8742 reports the speed and duplex it resolved in its register 31, which the driver reads; for other PHYs it assumes 100 Mbit/s half duplex, so a partner forced to 10 Mbit/s does not work.
+The driver finds the PHY on the MDIO bus, resets it and runs auto-negotiation with the shared NXP helper `../common/nxp_phy.h`, and reads the negotiated speed and duplex from the standard advertisement registers, so it works with any auto-negotiating clause-22 PHY; an NXP TJA110x 100BASE-T1 PHY, which does not auto-negotiate, is handled separately (see below). The other exception is a link partner that does not auto-negotiate: the PHY then links by parallel detection, which leaves the partner's abilities empty. A Microchip LAN8710, LAN8720, LAN8740, LAN8741 (on the FRDM-MCXE247) or LAN8742 reports the speed and duplex it resolved in its register 31, which the driver reads; for other PHYs it assumes 100 Mbit/s half duplex, so a partner forced to 10 Mbit/s does not work.
 
 | Define | Default | Notes |
 |---|---|---|
@@ -27,6 +27,14 @@ The driver finds the PHY on the MDIO bus, resets it and runs auto-negotiation wi
 | `NXP_MCXE_ENET_PHY_ADDR` | `0` | MDIO address tried first; addresses 0-31 are scanned when no PHY answers there |
 | `NXP_MCXE_ENET_SOSC_HZ` | `8000000` | system oscillator, used to work out the core clock when it runs from SOSC or the SPLL |
 | `NXP_MCXE_ENET_MAC` | `{ 0x02, 0x00, 0xE2, 0x47, 0x00, 0x01 }` | in `nxp_mcxe_enet.h`; used when `nxp_mcxe_enet_init()` is passed `mac=NULL` |
+| `NXP_MCXE_ENET_T1_MASTER` | `-1` | NXP TJA110x 100BASE-T1 PHY role: `-1` keeps the strapped role, `1` master, `0` slave |
+| `NXP_MCXE_ENET_T1_MII_MODE` | `-1` | NXP TJA110x xMII mode, RMII only as the MAC is: `-1` keeps the strapped mode, `1` RMII with a 50 MHz reference clock input, `2` RMII with the PHY's 25 MHz crystal and the reference clock output |
+
+An NXP TJA1100, TJA1101 or TJA1102 100BASE-T1 PHY (automotive Ethernet) does not auto-negotiate. The driver recognizes it by its ID, sets its role and xMII mode over MDIO when asked to, waits for its PLL to lock, enables the link and runs the MAC at 100 Mbit/s full duplex. One end of a 100BASE-T1 link must be master and the other slave.
+
+### S32K148EVB
+
+`NXP_MCXE_ENET_BOARD_S32K148EVB` selects the S32K148EVB (rev B) with an NXP ADTJA1101-RMII adapter on its J16 connector: the S32K148 has the same ENET as the MCX E247. The preset moves MDC to PTB5 (ALT7) and the PHY reset to PTA17, sets the TJA1101 to RMII with its own 25 MHz crystal (the EVB's 50 MHz oscillator Y500 is not fitted, so the PHY drives the reference clock on PTD11), and uses the MAC address `02:00:14:80:00:01` so it can share a network with a FRDM-MCXE247. The adapter's master/slave jumper sets the PHY role; the link partner must take the other role at 100BASE-T1.
 
 ## Build options
 

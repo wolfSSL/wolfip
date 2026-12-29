@@ -6,12 +6,14 @@
  * PTC3).
  *
  * Every value here can be overridden from CFLAGS or from a header included
- * first, so the same driver serves other MCX E24x boards. The PHY needs no
- * entry: the driver finds it on the MDIO bus and brings it up with the
- * clause-22 registers every PHY has (common/nxp_phy.h). Only against a link
- * partner that does not auto-negotiate does it read a PHY-specific register,
- * on a Microchip LAN8710/8720/8740/8741/8742; other PHYs then get
- * 100 Mbit/s half duplex.
+ * first, so the same driver serves other MCX E24x boards. An
+ * auto-negotiating PHY needs no entry: the driver finds it on the MDIO bus
+ * and brings it up with the clause-22 registers every PHY has
+ * (common/nxp_phy.h). Only against a link partner that does not
+ * auto-negotiate does it read a PHY-specific register, on a Microchip
+ * LAN8710/8720/8740/8741/8742; other PHYs then get 100 Mbit/s half duplex.
+ * An NXP TJA110x 100BASE-T1 PHY is recognized by its ID and set up through
+ * its own registers, with the NXP_MCXE_ENET_T1_* options.
  *
  * Copyright (C) 2026 wolfSSL Inc.
  *
@@ -44,6 +46,43 @@
 /* Pin table flags */
 #define NXP_MCXE_PIN_DSE        0x1U    /* high drive strength */
 #define NXP_MCXE_PIN_GPIO_OUT   0x2U    /* set the GPIO direction to output */
+
+/* S32K148EVB with an ADTJA1101-RMII adapter on J16: MDC on PTB5 (ALT7)
+ * and the PHY reset on PTA17 (board schematic SCH-29644 rev B); the other
+ * RMII pins and the 50 MHz reference clock on PTD11 are as on the
+ * FRDM-MCXE247. */
+#ifdef NXP_MCXE_ENET_BOARD_S32K148EVB
+#ifndef NXP_MCXE_ENET_PINS
+#define NXP_MCXE_ENET_PINS \
+    { NXP_MCXE_PORT_B,  4U, 5U, NXP_MCXE_PIN_GPIO_OUT },  /* MDIO */          \
+    { NXP_MCXE_PORT_B,  5U, 7U, NXP_MCXE_PIN_DSE },       /* MDC */           \
+    { NXP_MCXE_PORT_C,  0U, 4U, 0U },                     /* RXD1 */          \
+    { NXP_MCXE_PORT_C,  1U, 5U, 0U },                     /* RXD0 */          \
+    { NXP_MCXE_PORT_C, 17U, 5U, 0U },                     /* RX_DV */         \
+    { NXP_MCXE_PORT_D, 11U, 5U, 0U },                     /* 50 MHz ref clk */\
+    { NXP_MCXE_PORT_C,  2U, 5U, NXP_MCXE_PIN_DSE },       /* TXD0 */          \
+    { NXP_MCXE_PORT_D,  7U, 5U, NXP_MCXE_PIN_DSE },       /* TXD1 */          \
+    { NXP_MCXE_PORT_D, 12U, 5U, NXP_MCXE_PIN_DSE }        /* TX_EN */
+#endif
+#ifndef NXP_MCXE_ENET_PHY_RESET_PORT
+#define NXP_MCXE_ENET_PHY_RESET_PORT    NXP_MCXE_PORT_A
+#endif
+#ifndef NXP_MCXE_ENET_PHY_RESET_PIN
+#define NXP_MCXE_ENET_PHY_RESET_PIN     17U
+#endif
+/* The TJA1101 strap pins are the MCU's RMII receive pins, which the driver
+ * does not drive during reset, so set the xMII mode over MDIO: RMII with
+ * the TJA1101 making the 50 MHz reference clock from its crystal (the
+ * EVB's 50 MHz oscillator, Y500, is not fitted). */
+#ifndef NXP_MCXE_ENET_T1_MII_MODE
+#define NXP_MCXE_ENET_T1_MII_MODE       2
+#endif
+/* Differs from the FRDM-MCXE247 default, so both boards can share a
+ * network. */
+#ifndef NXP_MCXE_ENET_MAC
+#define NXP_MCXE_ENET_MAC       { 0x02, 0x00, 0x14, 0x80, 0x00, 0x01 }
+#endif
+#endif
 
 /* ENET pins: { port, pin, mux, flags } for each RMII and MDIO signal. The
  * transmit pads need high drive strength, and MDIO needs its GPIO direction
@@ -81,6 +120,20 @@
  * addresses 0-31. */
 #ifndef NXP_MCXE_ENET_PHY_ADDR
 #define NXP_MCXE_ENET_PHY_ADDR  0U
+#endif
+
+/* NXP TJA110x 100BASE-T1 PHY role: -1 keeps the strapped master or slave
+ * setting, 1 makes it master, 0 slave. One end of a 100BASE-T1 link must
+ * be master and the other slave. */
+#ifndef NXP_MCXE_ENET_T1_MASTER
+#define NXP_MCXE_ENET_T1_MASTER (-1)
+#endif
+
+/* NXP TJA110x xMII mode, RMII only as the MAC is: -1 keeps the strapped
+ * mode, 1 RMII with a 50 MHz reference clock input, 2 RMII with the PHY's
+ * 25 MHz crystal and the reference clock output. */
+#ifndef NXP_MCXE_ENET_T1_MII_MODE
+#define NXP_MCXE_ENET_T1_MII_MODE (-1)
 #endif
 
 /* System oscillator frequency, used to work out the core clock when it

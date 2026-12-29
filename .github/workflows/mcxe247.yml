@@ -20,6 +20,9 @@ jobs:
           - name: irq-stats
             defs: -DNXP_MCXE_ENET_IRQ=1 -DNXP_MCXE_ENET_STATS=1
             irq: 1
+          - name: s32k148evb-irq
+            defs: -DNXP_MCXE_ENET_BOARD_S32K148EVB -DNXP_MCXE_ENET_IRQ=1 -DNXP_MCXE_ENET_T1_MASTER=1
+            irq: 1
     name: Cortex-M4 ${{ matrix.name }}
 
     steps:

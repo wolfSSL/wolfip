@@ -44,6 +44,11 @@
 /* 0 is the background region */
 #error "NXP_MCXE_ENET_SYSMPU_RGD must be 1 to SYSMPU_RGD_NUM - 1"
 #endif
+/* The MAC and the pin tables are RMII only */
+#if NXP_MCXE_ENET_T1_MII_MODE != -1 && NXP_MCXE_ENET_T1_MII_MODE != 1 && \
+    NXP_MCXE_ENET_T1_MII_MODE != 2
+#error "NXP_MCXE_ENET_T1_MII_MODE must be -1, 1 or 2"
+#endif
 
 #define ENET_RX_BD_NUM          8U
 #define ENET_TX_BD_NUM          4U
@@ -303,6 +308,93 @@ static void phy_parallel_detect(uint8_t phy, int *speed100, int *full)
     }
 }
 
+/* NXP TJA110x 100BASE-T1 PHYs (TJA1101 data sheet): no auto-negotiation,
+ * always 100 Mbit/s full duplex. ID1 and ID2 bits 15:10 are the OUI part of
+ * the PHY ID they share (TJA1100 0x0180DC4x, TJA1101 0x0180DD0x). */
+#define PHY_ID1_NXP_T1          0x0180U
+#define PHY_ID2_OUI_MASK        0xFC00U
+#define PHY_ID2_NXP_T1          0xDC00U
+#define T1_EXT_CTRL             17U
+#define T1_CONFIG1              18U
+#define T1_COMM_STATUS          23U
+#define T1_GEN_STATUS           24U
+#define T1_EXT_LINK_CONTROL     0x8000U
+#define T1_EXT_POWER_MODE_MASK  0x7800U
+#define T1_EXT_POWER_NORMAL     0x1800U
+#define T1_EXT_POWER_STANDBY    0x6000U
+#define T1_EXT_CONFIG_EN        0x0004U
+#define T1_CONFIG1_MASTER       0x8000U
+#define T1_CONFIG1_MII_MODE_MASK 0x0300U
+#define T1_CONFIG1_MII_MODE_SHIFT 8U
+#define T1_COMM_LINK_UP         0x8000U
+#define T1_GEN_PLL_LOCKED       0x4000U
+#define T1_PLL_POLLS            100U    /* 100 x 100 us */
+#define T1_PLL_POLL_US          100U
+
+static int phy_is_t1(uint8_t phy)
+{
+    uint16_t id1;
+    uint16_t id2;
+
+    return (mdio_read(phy, PHY_ID1, &id1) == 0 &&
+            mdio_read(phy, PHY_ID2, &id2) == 0 &&
+            id1 == PHY_ID1_NXP_T1 &&
+            (id2 & PHY_ID2_OUI_MASK) == PHY_ID2_NXP_T1);
+}
+
+/* Configure a TJA110x in standby, then bring it to normal mode with the
+ * link enabled. The role and the xMII mode stay as strapped unless
+ * NXP_MCXE_ENET_T1_MASTER or NXP_MCXE_ENET_T1_MII_MODE set them. Returns
+ * 0, or -1 on an MDIO error or when the PLL does not lock. */
+static int phy_t1_init(uint8_t phy)
+{
+    uint16_t ext = 0;
+    uint16_t val = 0;
+    uint32_t polls;
+    int ret;
+
+    ret = mdio_read(phy, T1_EXT_CTRL, &ext);
+    if (ret == 0) {
+        ext = (uint16_t)((ext & ~(T1_EXT_POWER_MODE_MASK |
+                                  T1_EXT_LINK_CONTROL)) |
+                         T1_EXT_POWER_STANDBY | T1_EXT_CONFIG_EN);
+        ret = mdio_write(phy, T1_EXT_CTRL, ext);
+    }
+    if (ret == 0)
+        ret = mdio_read(phy, T1_CONFIG1, &val);
+    if (ret == 0) {
+#if NXP_MCXE_ENET_T1_MASTER >= 0
+        val = (uint16_t)(val & ~T1_CONFIG1_MASTER);
+        if (NXP_MCXE_ENET_T1_MASTER != 0)
+            val |= T1_CONFIG1_MASTER;
+#endif
+#if NXP_MCXE_ENET_T1_MII_MODE >= 0
+        val = (uint16_t)((val & ~T1_CONFIG1_MII_MODE_MASK) |
+            ((NXP_MCXE_ENET_T1_MII_MODE << T1_CONFIG1_MII_MODE_SHIFT) &
+             T1_CONFIG1_MII_MODE_MASK));
+#endif
+        ret = mdio_write(phy, T1_CONFIG1, val);
+    }
+    if (ret == 0) {
+        ext = (uint16_t)((ext & ~T1_EXT_POWER_MODE_MASK) |
+                         T1_EXT_POWER_NORMAL);
+        ret = mdio_write(phy, T1_EXT_CTRL, ext);
+    }
+    for (polls = 0; ret == 0 && polls < T1_PLL_POLLS; polls++) {
+        ret = mdio_read(phy, T1_GEN_STATUS, &val);
+        if (ret == 0 && (val & T1_GEN_PLL_LOCKED) != 0U)
+            break;
+        delay_us(T1_PLL_POLL_US);
+    }
+    if (ret == 0 && polls == T1_PLL_POLLS)
+        ret = -1;
+    if (ret == 0) {
+        ext = (uint16_t)((ext | T1_EXT_LINK_CONTROL) & ~T1_EXT_CONFIG_EN);
+        ret = mdio_write(phy, T1_EXT_CTRL, ext);
+    }
+    return ret;
+}
+
 /* Copy a frame between a ring buffer and a wolfIP buffer */
 static void frame_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
@@ -447,6 +539,22 @@ static int phy_wait_link(uint8_t phy, int *speed100, int *full)
                 else
                     *full = ((common & ANAR_10FD) != 0U);
             }
+            return 0;
+        }
+        delay_us(PHY_LINK_POLL_US);
+    }
+    return -1;
+}
+
+/* Wait up to 5 s for a TJA110x to report the link up */
+static int phy_t1_wait_link(uint8_t phy)
+{
+    uint16_t comm;
+    uint32_t polls;
+
+    for (polls = 0; polls < PHY_LINK_POLLS; polls++) {
+        if (mdio_read(phy, T1_COMM_STATUS, &comm) == 0 &&
+                (comm & T1_COMM_LINK_UP) != 0U) {
             return 0;
         }
         delay_us(PHY_LINK_POLL_US);
@@ -781,13 +889,23 @@ int nxp_mcxe_enet_init(struct wolfIP_ll_dev *ll, const uint8_t *mac)
         return -2;
     /* Found: its registers stay readable even if its setup fails */
     g_phy_addr = (int)phy;
-    ret = nxp_phy_init((uint32_t)phy);
-    if (ret < 0)
-        return -2;
-    /* nxp_phy_init() returns 1 when auto-negotiation has not finished yet:
-     * keep waiting for it, and for the link, in phy_wait_link() */
-    if (phy_wait_link((uint8_t)phy, &speed100, &full) != 0)
-        return -3;
+    if (phy_is_t1((uint8_t)phy)) {
+        if (phy_t1_init((uint8_t)phy) != 0)
+            return -2;
+        if (phy_t1_wait_link((uint8_t)phy) != 0)
+            return -3;
+        speed100 = 1;
+        full = 1;
+    }
+    else {
+        ret = nxp_phy_init((uint32_t)phy);
+        if (ret < 0)
+            return -2;
+        /* nxp_phy_init() returns 1 when auto-negotiation has not finished
+         * yet: keep waiting for it, and for the link, in phy_wait_link() */
+        if (phy_wait_link((uint8_t)phy, &speed100, &full) != 0)
+            return -3;
+    }
 
     memcpy(g_mac, mac, sizeof(g_mac));
     g_speed100 = speed100;
