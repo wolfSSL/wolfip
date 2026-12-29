@@ -345,7 +345,8 @@ static int phy_is_t1(uint8_t phy)
 /* Configure a TJA110x in standby, then bring it to normal mode with the
  * link enabled. The role and the xMII mode stay as strapped unless
  * NXP_MCXE_ENET_T1_MASTER or NXP_MCXE_ENET_T1_MII_MODE set them. Returns
- * 0, or -1 on an MDIO error or when the PLL does not lock. */
+ * 0, or -1 on an MDIO error, a PHY that does not answer or a PLL that does
+ * not lock. */
 static int phy_t1_init(uint8_t phy)
 {
     uint16_t ext = 0;
@@ -353,7 +354,10 @@ static int phy_t1_init(uint8_t phy)
     uint32_t polls;
     int ret;
 
+    /* 0xFFFF is a PHY that did not answer: do not write it back */
     ret = mdio_read(phy, T1_EXT_CTRL, &ext);
+    if (ret == 0 && ext == 0xFFFFU)
+        ret = -1;
     if (ret == 0) {
         ext = (uint16_t)((ext & ~(T1_EXT_POWER_MODE_MASK |
                                   T1_EXT_LINK_CONTROL)) |
@@ -362,6 +366,8 @@ static int phy_t1_init(uint8_t phy)
     }
     if (ret == 0)
         ret = mdio_read(phy, T1_CONFIG1, &val);
+    if (ret == 0 && val == 0xFFFFU)
+        ret = -1;
     if (ret == 0) {
 #if NXP_MCXE_ENET_T1_MASTER >= 0
         val = (uint16_t)(val & ~T1_CONFIG1_MASTER);
