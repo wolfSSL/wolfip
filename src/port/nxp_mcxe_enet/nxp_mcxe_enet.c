@@ -382,7 +382,8 @@ static int phy_t1_init(uint8_t phy)
     }
     for (polls = 0; ret == 0 && polls < T1_PLL_POLLS; polls++) {
         ret = mdio_read(phy, T1_GEN_STATUS, &val);
-        if (ret == 0 && (val & T1_GEN_PLL_LOCKED) != 0U)
+        /* 0xFFFF is a PHY that did not answer, not a lock */
+        if (ret == 0 && val != 0xFFFFU && (val & T1_GEN_PLL_LOCKED) != 0U)
             break;
         delay_us(T1_PLL_POLL_US);
     }
@@ -554,7 +555,7 @@ static int phy_t1_wait_link(uint8_t phy)
 
     for (polls = 0; polls < PHY_LINK_POLLS; polls++) {
         if (mdio_read(phy, T1_COMM_STATUS, &comm) == 0 &&
-                (comm & T1_COMM_LINK_UP) != 0U) {
+                comm != 0xFFFFU && (comm & T1_COMM_LINK_UP) != 0U) {
             return 0;
         }
         delay_us(PHY_LINK_POLL_US);
