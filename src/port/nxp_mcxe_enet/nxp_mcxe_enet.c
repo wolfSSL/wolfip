@@ -426,7 +426,10 @@ static int phy_t1_init(uint8_t phy, int type)
     uint32_t polls;
     int ret;
 
-    ret = phy_t1_modify(phy, T1_EXT_CTRL, 0U, T1_EXT_CONFIG_EN);
+    /* POWER_MODE 0 is no change: writing back a read-only mode (Silent,
+     * Sleep) is a CONTROL_ERR */
+    ret = phy_t1_modify(phy, T1_EXT_CTRL, T1_EXT_POWER_MODE_MASK,
+                        T1_EXT_CONFIG_EN);
     /* Host configuration is ignored in autonomous operation (AUTO_OP) */
     if (ret == 0 && type == T1_TJA1100) {
         ret = phy_t1_modify(phy, T1_CONFIG1, T1_CONFIG1_AUTO_OP_1100, 0U);

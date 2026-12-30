@@ -78,7 +78,7 @@
  * does not drive during reset, so set the xMII mode over MDIO: RMII with
  * the TJA1101 making the 50 MHz reference clock from its crystal (the
  * EVB's 50 MHz oscillator, Y500, is not fitted). */
-#ifndef NXP_MCXE_ENET_T1_MII_MODE
+#if NXP_MCXE_ENET_T1 && !defined(NXP_MCXE_ENET_T1_MII_MODE)
 #define NXP_MCXE_ENET_T1_MII_MODE       2
 #endif
 /* Differs from the FRDM-MCXE247 default, so both boards can share a
