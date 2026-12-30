@@ -12,8 +12,9 @@
  * (common/nxp_phy.h). Only against a link partner that does not
  * auto-negotiate does it read a PHY-specific register, on a Microchip
  * LAN8710/8720/8740/8741/8742; other PHYs then get 100 Mbit/s half duplex.
- * An NXP TJA110x 100BASE-T1 PHY is recognized by its ID and set up through
- * its own registers, with the NXP_MCXE_ENET_T1_* options.
+ * With NXP_MCXE_ENET_T1, an NXP TJA110x 100BASE-T1 PHY is recognized by
+ * its ID and set up through its own registers, with the
+ * NXP_MCXE_ENET_T1_* options.
  *
  * Copyright (C) 2026 wolfSSL Inc.
  *
@@ -70,6 +71,9 @@
 #ifndef NXP_MCXE_ENET_PHY_RESET_PIN
 #define NXP_MCXE_ENET_PHY_RESET_PIN     17U
 #endif
+#ifndef NXP_MCXE_ENET_T1
+#define NXP_MCXE_ENET_T1                1
+#endif
 /* The TJA1101 strap pins are the MCU's RMII receive pins, which the driver
  * does not drive during reset, so set the xMII mode over MDIO: RMII with
  * the TJA1101 making the 50 MHz reference clock from its crystal (the
@@ -122,6 +126,12 @@
 #define NXP_MCXE_ENET_PHY_ADDR  0U
 #endif
 
+/* Support for NXP TJA110x 100BASE-T1 PHYs, which do not auto-negotiate:
+ * 1 to build it, 0 to leave it out (the FRDM-MCXE247 has none). */
+#ifndef NXP_MCXE_ENET_T1
+#define NXP_MCXE_ENET_T1        0
+#endif
+
 /* NXP TJA110x 100BASE-T1 PHY role: -1 keeps the strapped master or slave
  * setting, 1 makes it master, 0 slave. One end of a 100BASE-T1 link must
  * be master and the other slave. */
@@ -130,8 +140,9 @@
 #endif
 
 /* NXP TJA110x xMII mode, RMII only as the MAC is: -1 keeps the strapped
- * mode, 1 RMII with a 50 MHz reference clock input, 2 RMII with the PHY's
- * 25 MHz crystal and the reference clock output. */
+ * mode, 1 RMII with a 50 MHz reference clock input (on a TJA1101 or
+ * TJA1102 the clock mode is set to match, with no crystal), 2 RMII with
+ * the PHY's 25 MHz crystal and the reference clock output. */
 #ifndef NXP_MCXE_ENET_T1_MII_MODE
 #define NXP_MCXE_ENET_T1_MII_MODE (-1)
 #endif
