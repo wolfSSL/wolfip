@@ -26,8 +26,8 @@ The port must define `DWC_EQOS_BASE` and `DWC_EQOS_MDIO_CR` (the MDIO_Address cl
 | Define | Default | STM32 | MCX E |
 |---|---|---|---|
 | `DWC_EQOS_RX_DESC`, `_TX_DESC` | `4`, `4` | `4`, `3` (2 frames in flight) | `8`, `8` |
-| `DWC_EQOS_BUF_SIZE` | `1536` | `LINK_MTU` | `1536` |
-| `DWC_EQOS_MAX_FRAME_LEN` | buffer size | buffer size | `1518` |
+| `DWC_EQOS_BUF_SIZE` | `1536` | `LINK_MTU` rounded up to 32 | `1536` |
+| `DWC_EQOS_MAX_FRAME_LEN` | buffer size | `LINK_MTU` | `1518` |
 | `DWC_EQOS_ALIGN` | `32` | `32` | `64` |
 | `DWC_EQOS_SECTION` | `.bss` | `.eth_buffers` | `.bss` (DTCM) |
 | `DWC_EQOS_DMA_ADDR(p)` | `p` | `p` | DTCM backdoor alias |
