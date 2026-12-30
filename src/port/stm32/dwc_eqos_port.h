@@ -54,8 +54,12 @@
 #define DWC_EQOS_RX_DESC        4U
 /* One stays free: 2 frames in flight */
 #define DWC_EQOS_TX_DESC        3U
-#define DWC_EQOS_BUF_SIZE       LINK_MTU
 #define DWC_EQOS_ALIGN          32
+/* LINK_MTU rounded up to the buffer alignment; send() still takes up to
+ * LINK_MTU */
+#define DWC_EQOS_BUF_SIZE       ((((LINK_MTU) + DWC_EQOS_ALIGN - 1) / \
+                                  DWC_EQOS_ALIGN) * DWC_EQOS_ALIGN)
+#define DWC_EQOS_MAX_FRAME_LEN  (LINK_MTU)
 /* The linker scripts place .eth_buffers where the ETH DMA reaches it. H5
  * TZEN=1: SRAM2, as the ETH DMA master is unprivileged. */
 #define DWC_EQOS_SECTION        __attribute__((section(".eth_buffers")))
