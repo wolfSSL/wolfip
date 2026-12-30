@@ -343,7 +343,8 @@ static void phy_parallel_detect(uint8_t phy, int *speed100, int *full)
 #define T1_CONFIG1_MII_MODE_SHIFT 8U
 #define T1_COMMON_AUTO_OP       0x8000U
 #define T1_COMMON_CLK_MODE_MASK 0x3000U
-#define T1_COMMON_CLK_REF_IN    0x3000U /* 50 MHz REF_CLK input, no XTAL */
+#define T1_COMMON_CLK_REF_IN    0x3000U /* CLK_MODE 3: 50 MHz REF_CLK in */
+/* CLK_MODE 0 is the 25 MHz crystal with no clock output */
 #define T1_COMM_LINK_UP         0x8000U
 #define T1_GEN_PLL_LOCKED       0x4000U
 #define T1_PLL_POLLS            100U    /* 100 x 100 us */
@@ -387,6 +388,31 @@ static int phy_t1_modify(uint8_t phy, uint8_t reg, uint16_t clear,
     return ret;
 }
 
+/* TJA1101 or TJA1102 common configuration: managed operation, and a clock
+ * mode that matches NXP_MCXE_ENET_T1_MII_MODE. Mode 2 needs the crystal,
+ * so it replaces only the 50 MHz input mode, which has none. */
+static int phy_t1_common_config(uint8_t phy)
+{
+    uint16_t val = 0;
+    int ret;
+
+    ret = mdio_read(phy, T1_COMMON_CONFIG, &val);
+    if (ret == 0 && val == 0xFFFFU)
+        ret = -1;
+    if (ret == 0) {
+        val = (uint16_t)(val & ~T1_COMMON_AUTO_OP);
+#if NXP_MCXE_ENET_T1_MII_MODE == 1
+        val = (uint16_t)((val & ~T1_COMMON_CLK_MODE_MASK) |
+                         T1_COMMON_CLK_REF_IN);
+#elif NXP_MCXE_ENET_T1_MII_MODE == 2
+        if ((val & T1_COMMON_CLK_MODE_MASK) == T1_COMMON_CLK_REF_IN)
+            val = (uint16_t)(val & ~T1_COMMON_CLK_MODE_MASK);
+#endif
+        ret = mdio_write(phy, T1_COMMON_CONFIG, val);
+    }
+    return ret;
+}
+
 /* Take a TJA110x to managed operation, configure it in standby, then bring
  * it to normal mode with the link enabled. The role and the xMII mode stay
  * as strapped unless NXP_MCXE_ENET_T1_MASTER or NXP_MCXE_ENET_T1_MII_MODE
@@ -406,13 +432,7 @@ static int phy_t1_init(uint8_t phy, int type)
         ret = phy_t1_modify(phy, T1_CONFIG1, T1_CONFIG1_AUTO_OP_1100, 0U);
     }
     else if (ret == 0) {
-#if NXP_MCXE_ENET_T1_MII_MODE == 1
-        ret = phy_t1_modify(phy, T1_COMMON_CONFIG,
-                            T1_COMMON_AUTO_OP | T1_COMMON_CLK_MODE_MASK,
-                            T1_COMMON_CLK_REF_IN);
-#else
-        ret = phy_t1_modify(phy, T1_COMMON_CONFIG, T1_COMMON_AUTO_OP, 0U);
-#endif
+        ret = phy_t1_common_config(phy);
     }
     if (ret == 0) {
         ret = phy_t1_modify(phy, T1_EXT_CTRL,
