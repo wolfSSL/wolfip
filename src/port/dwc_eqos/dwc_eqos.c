@@ -125,7 +125,11 @@ uint32_t dwc_eqos_mdio_cr(uint32_t csr_hz)
         return 1U;      /* / 62 */
     if (mhz < 250U)
         return 4U;      /* / 102 */
-    return 5U;          /* / 124 */
+    if (mhz < 300U)
+        return 5U;      /* / 124 */
+    if (mhz < 500U)
+        return 6U;      /* / 204 */
+    return 7U;          /* / 324, up to 800 MHz */
 }
 
 static int mdio_wait(void)
