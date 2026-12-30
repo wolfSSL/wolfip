@@ -84,6 +84,9 @@
 #define WOLFTFTP_ERR_TID         (-1007)
 #define WOLFTFTP_ERR_NO_SLOT     (-1008)
 
+/* wolftftp_client_status() while a transfer is running */
+#define WOLFTFTP_STATUS_IN_PROGRESS 1
+
 enum wolftftp_opcode {
     WOLFTFTP_OP_RRQ   = 1,
     WOLFTFTP_OP_WRQ   = 2,
