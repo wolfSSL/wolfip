@@ -89,6 +89,8 @@ device at index `0` with the fixed address `127.0.0.1/8`. Traffic sent to that a
 through the stack so local sockets, pings, and other services behave as they would on a standard
 loopback interface; the first hardware interface then shifts to index `1` for legacy helpers.
 
+`WOLFIP_ENABLE_ICMP_ECHO` (default `1`) makes the stack answer ICMP and ICMPv6 echo requests addressed to one of its local addresses. Set it to `0` for a device that must not answer ping: echo requests are then dropped and not delivered to ICMP sockets, a deliberate deviation from RFC 1122 section 3.2.2.6 and RFC 4443 section 4.1. Echo replies to the device's own pings are still delivered.
+
 ### Socket Address Structures
 ```c
 struct wolfIP_sockaddr_in {
