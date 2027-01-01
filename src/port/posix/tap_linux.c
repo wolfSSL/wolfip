@@ -21,12 +21,14 @@
 #include <net/if.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 /* tap device */
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <linux/if_tun.h>
 #include <unistd.h>
 #include <sys/poll.h>
+#include <sys/random.h>
 #include <string.h>
 #define WOLF_POSIX
 #include "config.h"
@@ -187,10 +189,12 @@ int tap_init(struct wolfIP_ll_dev *ll, const char *ifname, uint32_t host_ip)
     return 0;
 }
 
-#include <sys/random.h>
 uint32_t wolfIP_getrandom(void)
 {
     uint32_t ret;
-    getrandom(&ret, sizeof(ret), 0);
+
+    /* The callback has no error return. Require a complete random word. */
+    if (getentropy(&ret, sizeof(ret)) != 0)
+        abort();
     return ret;
 }
