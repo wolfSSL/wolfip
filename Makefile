@@ -192,7 +192,8 @@ ESP_OBJ=build/esp/wolfip.o \
 HAVE_WOLFSSL:=$(shell printf "#include <wolfssl/options.h>\nint main(void){return 0;}\n" | $(CC) $(CFLAGS) $(if $(WOLFSSL_PREFIX),-I$(WOLFSSL_PREFIX)/include) -x c - -c -o /dev/null 2>/dev/null && echo 1)
 
 # Require wolfSSL unless the requested goals are wolfSSL-independent (unit/cppcheck/clean).
-REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc build/test-ota-fdt,$(MAKECMDGOALS))
+REQ_WOLFSSL_GOALS:=$(filter-out unit cppcheck clean build/test-httpc \
+    build/test-ota-fdt build/test-linux-entropy,$(MAKECMDGOALS))
 ifeq ($(strip $(MAKECMDGOALS)),)
   ifeq ($(HAVE_WOLFSSL),)
     $(warning wolfSSL headers not found. Skipping wolfSSL-dependent targets)
@@ -788,6 +789,11 @@ build/test-evloop: $(OBJ) build/test/test_eventloop.o
 build/test-evloop-tun: $(OBJ) build/test/test_eventloop_tun.o build/port/posix/linux_tun.o
 	@echo "[LD] $@"
 	@$(CC) $(CFLAGS) -o $@ $(BEGIN_GROUP) $(^) $(LDFLAGS) $(END_GROUP)
+
+build/test-linux-entropy: $(NETDEV_SRC) src/test/test_linux_entropy.c
+	@mkdir -p build
+	@echo "[CC] $@"
+	@$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) -Wl,--wrap=getentropy,--wrap=abort
 
 build/test-multicast-interop: CFLAGS+=-DIP_MULTICAST
 build/test-multicast-interop: build/multicast/wolfip.o build/test/test_multicast_interop.o build/port/posix/tap_linux.o

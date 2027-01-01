@@ -39,6 +39,11 @@ jobs:
           sudo make install
           sudo ldconfig
 
+      - name: Test Linux entropy callback
+        run: |
+          make EXTRA_CFLAGS="-O2" build/test-linux-entropy
+          ./build/test-linux-entropy
+
       - name: Build linux tests
         run: |
           mkdir -p build/port

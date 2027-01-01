@@ -246,6 +246,9 @@ int vde_get_fd(void)
 uint32_t wolfIP_getrandom(void)
 {
     uint32_t ret;
-    getrandom(&ret, sizeof(ret), 0);
+
+    /* The callback has no error return. Require a complete random word. */
+    if (getentropy(&ret, sizeof(ret)) != 0)
+        abort();
     return ret;
 }

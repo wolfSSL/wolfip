@@ -108,6 +108,12 @@ add_executable(test-evloop ${EXCLUDE_TEST_BINARY}
 add_test(NAME evloop COMMAND test-evloop)
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test-linux-entropy ${EXCLUDE_TEST_BINARY}
+        src/test/test_linux_entropy.c ${WOLFIP_TAP_SRC})
+    target_link_options(test-linux-entropy PRIVATE
+        -Wl,--wrap=getentropy,--wrap=abort)
+    add_test(NAME linux-entropy COMMAND test-linux-entropy)
+
     add_executable(test-evloop-tun ${EXCLUDE_TEST_BINARY}
         src/test/test_eventloop_tun.c
         src/port/posix/linux_tun.c
